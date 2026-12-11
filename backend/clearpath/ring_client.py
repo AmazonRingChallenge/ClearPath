@@ -1,0 +1,227 @@
+"""Thin HTTP client for the Ring Appstore (Amazon Vision) API.
+
+There is no official SDK. Every call sends User-Agent and Hardware_Id
+(missing headers get 406 from Ring's firewall); user calls add a Bearer token.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from .crypto import account_hardware_id, app_hardware_id
+
+OAUTH_TOKEN_URL = "https://oauth.ring.com/oauth/token"
+API_BASE_URL = "https://api.amazonvision.com"
+DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+
+
+class RingError(Exception):
+    def __init__(self, label: str, status: int, body: str = "", retry_after: str | None = None):
+        # The body goes to logs only; never echo it to a browser.
+        super().__init__(f"{label} failed: {status} {body[:500]}")
+        self.status = status
+        self.retry_after = retry_after
+
+
+class RelinkRequired(Exception):
+    """Ring rejected the refresh token, or the link is gone. The resident must relink."""
+
+
+@dataclass(frozen=True)
+class RingAuth:
+    access_token: str
+    hardware_id: str
+
+    @classmethod
+    def for_account(cls, access_token: str, account_id: str) -> "RingAuth":
+        return cls(access_token, account_hardware_id(account_id))
+
+
+@dataclass(frozen=True)
+class TokenResponse:
+    access_token: str
+    refresh_token: str
+    expires_at: int  # epoch seconds
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any], fallback_refresh: str | None = None) -> "TokenResponse":
+        refresh = data.get("refresh_token") or fallback_refresh
+        if not data.get("access_token") or not refresh:
+            raise RingError("token response", 502, "missing access_token or refresh_token")
+        return cls(
+            access_token=data["access_token"],
+            refresh_token=refresh,
+            expires_at=int(time.time()) + int(data.get("expires_in") or 14400),
+        )
+
+
+@dataclass(frozen=True)
+class Image:
+    content: bytes
+    content_type: str | None
+    timestamp_ms: int | None
+
+
+class RingClient:
+    def __init__(self, client_id: str, client_secret: str, user_agent: str, http: httpx.Client | None = None):
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.user_agent = user_agent
+        self.http = http or httpx.Client(timeout=DEFAULT_TIMEOUT)
+
+    # ── helpers ────────────────────────────────────────────────────────────
+    def _headers(self, hardware_id: str, access_token: str | None = None, **extra: str) -> dict[str, str]:
+        headers = {"User-Agent": self.user_agent, "Hardware_Id": hardware_id, **extra}
+        if access_token:
+            headers["Authorization"] = f"Bearer {access_token}"
+        return headers
+
+    @staticmethod
+    def _raise_for(label: str, res: httpx.Response) -> None:
+        if res.is_success:
+            return
+        raise RingError(label, res.status_code, res.text, res.headers.get("Retry-After"))
+
+    # ── OAuth ──────────────────────────────────────────────────────────────
+    def exchange_code(self, code: str) -> TokenResponse:
+        res = self.http.post(
+            OAUTH_TOKEN_URL,
+            headers=self._headers(app_hardware_id(self.client_id)),
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+            },
+        )
+        self._raise_for("token exchange", res)
+        return TokenResponse.from_json(res.json())
+
+    def refresh(self, refresh_token: str, account_id: str) -> TokenResponse:
+        """Ring rotates refresh tokens: the caller must store the returned pair."""
+        res = self.http.post(
+            OAUTH_TOKEN_URL,
+            headers=self._headers(account_hardware_id(account_id)),
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+            },
+        )
+        if res.status_code in (400, 401):
+            raise RelinkRequired(f"refresh rejected: {res.status_code}")
+        self._raise_for("token refresh", res)
+        return TokenResponse.from_json(res.json(), fallback_refresh=refresh_token)
+
+    # ── Users and app integrations ─────────────────────────────────────────
+    def get_user_with_token(self, access_token: str) -> dict[str, Any]:
+        """GET /v1/users/me right after exchange, before the account id is known."""
+        res = self.http.get(
+            f"{API_BASE_URL}/v1/users/me",
+            headers=self._headers(app_hardware_id(self.client_id), access_token),
+        )
+        self._raise_for("users/me", res)
+        return res.json()
+
+    def complete_app_integration(self, auth: RingAuth, account_identifier: str, nonce: str) -> None:
+        """POST (verifies the nonce, status 'awaiting') then PATCH status 'completed'."""
+        url = f"{API_BASE_URL}/v1/accounts/me/app-integrations"
+        headers = self._headers(auth.hardware_id, auth.access_token, **{"Content-Type": "application/json"})
+        post = self.http.post(url, headers=headers, json={"account_identifier": account_identifier, "nonce": nonce})
+        self._raise_for("app-integrations POST", post)
+        patch = self.http.patch(
+            url, headers=headers, json={"account_identifier": account_identifier, "status": "completed"}
+        )
+        self._raise_for("app-integrations PATCH", patch)
+
+    # ── Devices and media ──────────────────────────────────────────────────
+    def list_devices(self, auth: RingAuth) -> list[dict[str, Any]]:
+        """Devices with status, capabilities and configurations resolved from `included`."""
+        res = self.http.get(
+            f"{API_BASE_URL}/v1/devices",
+            params={"include": "status,capabilities,location,configurations"},
+            headers=self._headers(auth.hardware_id, auth.access_token),
+        )
+        self._raise_for("devices", res)
+        doc = res.json()
+        included = {(i.get("type"), i.get("id")): i.get("attributes") or {} for i in doc.get("included") or []}
+
+        def related(device: dict[str, Any], rel: str) -> dict[str, Any] | None:
+            ref = ((device.get("relationships") or {}).get(rel) or {}).get("data")
+            return included.get((ref.get("type"), ref.get("id"))) if isinstance(ref, dict) else None
+
+        devices = []
+        for d in doc.get("data") or []:
+            caps = related(d, "capabilities")
+            configs = related(d, "configurations") or {}
+            status = related(d, "status") or {}
+            e2e = configs.get("e2e_encryption")
+            devices.append(
+                {
+                    "id": d["id"],
+                    "name": (d.get("attributes") or {}).get("name"),
+                    "online": status.get("online"),
+                    # Sensors have no media endpoints. A device is treated as a camera
+                    # when its capabilities describe video. Verify on the real account.
+                    "has_camera": bool(caps and caps.get("video")),
+                    "e2e_encrypted": bool(e2e.get("enabled")) if isinstance(e2e, dict) else None,
+                    "capabilities": caps,
+                }
+            )
+        return devices
+
+    def download_image(
+        self,
+        auth: RingAuth,
+        device_id: str,
+        *,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+        at_ms: int | None = None,
+        fmt: str = "jpeg",
+        component_id: str | None = None,
+    ) -> Image:
+        """Fetch an image the camera already captured. Ring can't take one on demand.
+
+        Either at_ms (within the last 180 days) or start_ms/end_ms for the latest
+        image in a window of up to 24 hours. Ring answers 303 with a pre-signed URL,
+        which must be fetched WITHOUT the bearer token.
+        """
+        if at_ms is not None:
+            body: dict[str, Any] = {"type": "at_timestamp", "timestamp": at_ms}
+        elif start_ms is not None and end_ms is not None:
+            body = {"type": "latest_in_range", "start_timestamp": start_ms, "end_timestamp": end_ms}
+        else:
+            raise ValueError("pass at_ms, or both start_ms and end_ms")
+        body["image_options"] = {"format": fmt}
+        if component_id is not None:
+            body["components"] = [{"component_id": str(component_id)}]
+
+        res = self.http.post(
+            f"{API_BASE_URL}/v1/devices/{device_id}/media/image/download",
+            headers=self._headers(auth.hardware_id, auth.access_token, **{"Content-Type": "application/json"}),
+            json=body,
+            follow_redirects=False,
+        )
+        if res.status_code != 303:
+            self._raise_for("image download", res)
+            raise RingError("image download", res.status_code, "expected a 303 redirect")
+        location = res.headers.get("Location")
+        if not location or not location.startswith("https://"):
+            raise RingError("image download", 502, "missing or non-HTTPS redirect")
+
+        media = self.http.get(location, headers={"User-Agent": self.user_agent})
+        if not media.is_success:
+            # Don't log the pre-signed URL: it carries credentials.
+            raise RingError("image fetch", media.status_code, "")
+        ts = media.headers.get("x-media-timestamp")
+        return Image(
+            content=media.content,
+            content_type=media.headers.get("content-type"),
+            timestamp_ms=int(ts) if ts and ts.isdigit() else None,
+        )
