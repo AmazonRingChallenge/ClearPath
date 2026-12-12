@@ -69,7 +69,11 @@ python -m clearpath.local    # http://127.0.0.1:8000
 
 You need AWS credentials for the target account, Python 3.12+, and Node.js 22 (for the CDK CLI).
 
+Run these from the repo root in a terminal (Git Bash on Windows):
+
 ```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows Git Bash: source .venv/Scripts/activate
 pip install -r infra/requirements.txt
 scripts/build_lambda.sh
 cd infra
