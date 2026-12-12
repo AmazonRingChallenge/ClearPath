@@ -1,0 +1,280 @@
+"""Persistence for Ring tokens, webhook de-duplication and refresh locks.
+
+DynamoDB single-table layout (PK / SK):
+
+  ACCOUNT#<ring_account_id> / PENDING        tokens between exchange and link (15 min TTL)
+  ACCOUNT#<ring_account_id> / TOKEN          the linked account's current token pair
+  ACCOUNT#<ring_account_id> / REFRESH_LOCK   short lease so only one refresh runs at a time
+  WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
+
+`status` ("pending" or "linked") is indexed by StatusIndex so pending links
+can be matched against a nonce and linked accounts can be refreshed in bulk.
+Only the data needed is stored: no email, no name, no images.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from typing import Protocol
+
+PENDING_TTL_SECONDS = 15 * 60
+WEBHOOK_TTL_SECONDS = 2 * 24 * 60 * 60
+
+
+@dataclass
+class TokenRecord:
+    account_id: str
+    access_token: str
+    refresh_token: str
+    expires_at: int  # epoch seconds
+    updated_at: int  # epoch seconds
+    account_identifier: str = "ClearPath account"  # masked label Ring shows the resident
+
+
+class Store(Protocol):
+    def put_pending(self, record: TokenRecord) -> None: ...
+    def list_pending(self) -> list[TokenRecord]: ...
+    def promote_pending(self, account_id: str) -> TokenRecord | None: ...
+    def get_linked(self, account_id: str) -> TokenRecord | None: ...
+    def list_linked(self) -> list[TokenRecord]: ...
+    def replace_linked(self, record: TokenRecord, expected_refresh_token: str) -> bool: ...
+    def acquire_refresh_lock(self, account_id: str, lease_seconds: int) -> str | None: ...
+    def release_refresh_lock(self, account_id: str, owner: str) -> None: ...
+    def mark_webhook_seen(self, request_id: str) -> bool: ...
+    def unmark_webhook_seen(self, request_id: str) -> None: ...
+    def delete_account(self, account_id: str) -> None: ...
+
+
+# ── In-memory store (tests and local runs) ─────────────────────────────────
+
+
+class MemoryStore:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.pending: dict[str, tuple[TokenRecord, int]] = {}
+        self.linked: dict[str, TokenRecord] = {}
+        self.locks: dict[str, tuple[str, float]] = {}
+        self.webhooks: set[str] = set()
+
+    def put_pending(self, record: TokenRecord) -> None:
+        with self._lock:
+            self.pending[record.account_id] = (record, int(time.time()) + PENDING_TTL_SECONDS)
+
+    def list_pending(self) -> list[TokenRecord]:
+        now = time.time()
+        with self._lock:
+            return [r for r, ttl in self.pending.values() if ttl > now]
+
+    def promote_pending(self, account_id: str) -> TokenRecord | None:
+        with self._lock:
+            entry = self.pending.pop(account_id, None)
+            if not entry or entry[1] <= time.time():
+                return None
+            self.linked[account_id] = entry[0]
+            return entry[0]
+
+    def get_linked(self, account_id: str) -> TokenRecord | None:
+        with self._lock:
+            return self.linked.get(account_id)
+
+    def list_linked(self) -> list[TokenRecord]:
+        with self._lock:
+            return list(self.linked.values())
+
+    def replace_linked(self, record: TokenRecord, expected_refresh_token: str) -> bool:
+        with self._lock:
+            current = self.linked.get(record.account_id)
+            if not current or current.refresh_token != expected_refresh_token:
+                return False
+            self.linked[record.account_id] = record
+            return True
+
+    def acquire_refresh_lock(self, account_id: str, lease_seconds: int) -> str | None:
+        with self._lock:
+            held = self.locks.get(account_id)
+            if held and held[1] > time.time():
+                return None
+            owner = uuid.uuid4().hex
+            self.locks[account_id] = (owner, time.time() + lease_seconds)
+            return owner
+
+    def release_refresh_lock(self, account_id: str, owner: str) -> None:
+        with self._lock:
+            if self.locks.get(account_id, ("",))[0] == owner:
+                del self.locks[account_id]
+
+    def mark_webhook_seen(self, request_id: str) -> bool:
+        with self._lock:
+            if request_id in self.webhooks:
+                return False
+            self.webhooks.add(request_id)
+            return True
+
+    def unmark_webhook_seen(self, request_id: str) -> None:
+        with self._lock:
+            self.webhooks.discard(request_id)
+
+    def delete_account(self, account_id: str) -> None:
+        with self._lock:
+            self.pending.pop(account_id, None)
+            self.linked.pop(account_id, None)
+            self.locks.pop(account_id, None)
+
+
+# ── DynamoDB store ─────────────────────────────────────────────────────────
+
+
+def _pk(account_id: str) -> str:
+    return f"ACCOUNT#{account_id}"
+
+
+class DynamoStore:
+    def __init__(self, table_name: str, table=None) -> None:
+        if table is None:
+            import boto3
+
+            table = boto3.resource("dynamodb").Table(table_name)
+        self.table = table
+        from boto3.dynamodb.conditions import Attr, Key
+
+        self._Attr, self._Key = Attr, Key
+        from botocore.exceptions import ClientError
+
+        self._ClientError = ClientError
+
+    def _conditional_failed(self, exc: Exception) -> bool:
+        return (
+            isinstance(exc, self._ClientError)
+            and exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+        )
+
+    @staticmethod
+    def _to_record(item: dict) -> TokenRecord:
+        return TokenRecord(
+            account_id=item["account_id"],
+            access_token=item["access_token"],
+            refresh_token=item["refresh_token"],
+            expires_at=int(item["expires_at"]),
+            updated_at=int(item["updated_at"]),
+            account_identifier=item.get("account_identifier", "ClearPath account"),
+        )
+
+    def put_pending(self, record: TokenRecord) -> None:
+        self.table.put_item(
+            Item={
+                "PK": _pk(record.account_id),
+                "SK": "PENDING",
+                "status": "pending",
+                "ttl": int(time.time()) + PENDING_TTL_SECONDS,
+                **asdict(record),
+            }
+        )
+
+    def _query_status(self, status: str) -> list[dict]:
+        items, kwargs = [], {"IndexName": "StatusIndex", "KeyConditionExpression": self._Key("status").eq(status)}
+        while True:
+            page = self.table.query(**kwargs)
+            items.extend(page.get("Items", []))
+            if "LastEvaluatedKey" not in page:
+                return items
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    def list_pending(self) -> list[TokenRecord]:
+        # TTL deletion is lazy, so filter expired items ourselves.
+        now = int(time.time())
+        return [self._to_record(i) for i in self._query_status("pending") if int(i.get("ttl", 0)) > now]
+
+    def promote_pending(self, account_id: str) -> TokenRecord | None:
+        try:
+            old = self.table.delete_item(
+                Key={"PK": _pk(account_id), "SK": "PENDING"},
+                ConditionExpression=self._Attr("ttl").gt(int(time.time())),
+                ReturnValues="ALL_OLD",
+            ).get("Attributes")
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return None
+            raise
+        if not old:
+            return None
+        record = self._to_record(old)
+        self.table.put_item(Item={"PK": _pk(account_id), "SK": "TOKEN", "status": "linked", **asdict(record)})
+        return record
+
+    def get_linked(self, account_id: str) -> TokenRecord | None:
+        item = self.table.get_item(Key={"PK": _pk(account_id), "SK": "TOKEN"}, ConsistentRead=True).get("Item")
+        return self._to_record(item) if item else None
+
+    def list_linked(self) -> list[TokenRecord]:
+        return [self._to_record(i) for i in self._query_status("linked")]
+
+    def replace_linked(self, record: TokenRecord, expected_refresh_token: str) -> bool:
+        try:
+            self.table.put_item(
+                Item={"PK": _pk(record.account_id), "SK": "TOKEN", "status": "linked", **asdict(record)},
+                ConditionExpression=self._Attr("refresh_token").eq(expected_refresh_token),
+            )
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    def acquire_refresh_lock(self, account_id: str, lease_seconds: int) -> str | None:
+        owner, now = uuid.uuid4().hex, int(time.time())
+        try:
+            self.table.put_item(
+                Item={
+                    "PK": _pk(account_id),
+                    "SK": "REFRESH_LOCK",
+                    "owner": owner,
+                    "lease_until": now + lease_seconds,
+                    "ttl": now + lease_seconds + 3600,
+                },
+                ConditionExpression=self._Attr("PK").not_exists() | self._Attr("lease_until").lt(now),
+            )
+            return owner
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return None
+            raise
+
+    def release_refresh_lock(self, account_id: str, owner: str) -> None:
+        try:
+            self.table.delete_item(
+                Key={"PK": _pk(account_id), "SK": "REFRESH_LOCK"},
+                ConditionExpression=self._Attr("owner").eq(owner),
+            )
+        except Exception as exc:
+            if not self._conditional_failed(exc):
+                raise
+
+    def mark_webhook_seen(self, request_id: str) -> bool:
+        try:
+            self.table.put_item(
+                Item={"PK": f"WEBHOOK#{request_id}", "SK": "SEEN", "ttl": int(time.time()) + WEBHOOK_TTL_SECONDS},
+                ConditionExpression=self._Attr("PK").not_exists(),
+            )
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    def unmark_webhook_seen(self, request_id: str) -> None:
+        self.table.delete_item(Key={"PK": f"WEBHOOK#{request_id}", "SK": "SEEN"})
+
+    def delete_account(self, account_id: str) -> None:
+        """Delete every item stored for this Ring account."""
+        kwargs = {"KeyConditionExpression": self._Key("PK").eq(_pk(account_id)), "ProjectionExpression": "PK, SK"}
+        while True:
+            page = self.table.query(**kwargs)
+            with self.table.batch_writer() as batch:
+                for item in page.get("Items", []):
+                    batch.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
+            if "LastEvaluatedKey" not in page:
+                return
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
