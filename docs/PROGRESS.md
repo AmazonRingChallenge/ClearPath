@@ -1,0 +1,82 @@
+# ClearPath progress log
+
+_Last updated: December 11, 2026_
+
+## Where things stand
+
+The backend code is built, tested and merged to `main`. The staging deploy to AWS is about two-thirds done: the secret, table, queues, role and main function exist in **us-east-2 (Ohio)**.
+
+**Next step: Step 5b**, creating the worker and refresh functions in the Lambda console.
+
+Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
+
+## Staging deploy checklist
+
+Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is unavailable until AWS finishes verifying the new account (up to 2 days).
+
+| Step | What | AWS names and settings | Status |
+|---|---|---|---|
+| 1 | Ring credentials (Secrets Manager) | `clearpath/staging/ring` with keys `client_id`, `client_secret`, `hmac_signing_key` | Done |
+| 2 | Database (DynamoDB) | `clearpath-staging`: keys `PK`/`SK` (String), on-demand, index `StatusIndex` on `status`, TTL on `ttl` | Done |
+| 3 | Event queues (SQS) | `clearpath-staging-events` (3 min visibility, dead-letter after 5 tries) and `clearpath-staging-events-dlq` (14 days) | Done |
+| 4 | Permissions (IAM) | Role `clearpath-staging-lambda`: `AWSLambdaBasicExecutionRole` + inline `clearpath-staging-access` (table, secret, queue only) | Done |
+| 5a | Main function (Lambda) | `clearpath-staging-api`: Python 3.12, x86_64, handler `clearpath.handlers.api_handler`, 1024 MB, 29 s | Done |
+| 5b | Worker + refresh functions (Lambda) | `clearpath-staging-worker`: `clearpath.handlers.worker_handler`, 512 MB, 2 min, SQS trigger on `clearpath-staging-events`, batch 10, report batch item failures. `clearpath-staging-refresh`: `clearpath.handlers.refresh_handler`, 512 MB, 5 min | **Next** |
+| 6 | Public API (API Gateway) | HTTP API `clearpath-staging` pointing at `clearpath-staging-api` | Not started |
+| 7 | Daily token refresh (EventBridge) | Daily rule that runs `clearpath-staging-refresh` | Not started |
+| 8 | Ring portal + test | Paste the 4 URLs, connect from the Ring app, check `/healthz` | Not started |
+
+Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
+
+| Key | Value |
+|---|---|
+| `CLEARPATH_STAGE` | `staging` |
+| `CLEARPATH_TABLE` | `clearpath-staging` |
+| `CLEARPATH_EVENTS_QUEUE_URL` | the URL of the `clearpath-staging-events` queue |
+| `RING_SECRET_ARN` | `clearpath/staging/ring` |
+
+Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
+
+| Ring portal field | URL |
+|---|---|
+| App Homepage URL | `<base>/` |
+| Account Link URL | `<base>/ring/link` |
+| Token Exchange URL | `<base>/oauth/token` |
+| Webhook URL | `<base>/webhooks/ring` |
+
+## Code
+
+| Piece | Status |
+|---|---|
+| Account linking: token exchange, consent page, HMAC nonce check, app-integrations POST + PATCH | Built and tested |
+| Webhook receiver: signature check, duplicate skip, queue hand-off under 5 s | Built and tested |
+| Rotating refresh tokens with a per-account lock, plus a daily refresh job | Built and tested |
+| Delete all account data when the resident removes ClearPath in the Ring app | Built and tested |
+| `scripts/ring_images.py`: list devices, save the latest camera images | Built, not yet run on a real camera |
+| Route marking, reference images, obstruction detection, caregiver tasks | Not started |
+
+## Ring developer app
+
+- Created: "ClearPath", Public, scope Cameras and Doorbells only. Ring camera and sensor are set up on the development account.
+- Done: General and Compatibility listing fields (Customer: Home, Device: Camera, Indoor).
+- Waiting on the deploy: staging account-linking URLs and the webhook URL.
+- Still needed: media assets, plus privacy policy, support and terms pages (needs a small website).
+- Portal text fields reject the bullet character and straight apostrophes. Use hyphens.
+
+## Open questions
+
+- [ ] Confirm the image download request format on the first real call (taken from a community client; Ring's docs couldn't be read when it was written).
+- [ ] Confirm how cameras and sensors differ in the real device list.
+- [ ] Check whether Ring answers 406 to Lambda's IP addresses. If Ring support needs a fixed IP, that means a NAT gateway with an Elastic IP (about $35 a month).
+- [ ] Decide what "persistent" means once we see how often the camera captures images. Raise at Ring office hours (Dec 15, 2026, 2-3 PM ET).
+
+## Log
+
+Newest first.
+
+| Date | What happened |
+|---|---|
+| 2026-12-11 | Staging deploy Steps 1 to 5a done in the AWS console (us-east-2). Paused before Step 5b. |
+| 2026-12-11 | [PR 2](https://github.com/AmazonRingChallenge/ClearPath/pull/2) merged: deploy steps work in Git Bash on Windows. |
+| 2026-12-11 | [PR 1](https://github.com/AmazonRingChallenge/ClearPath/pull/1) merged: backend scaffold, 20 tests, AWS CDK stack. |
+| 2026-12-11 | Ring developer app created; Ring camera and sensor set up. |
