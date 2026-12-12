@@ -4,9 +4,12 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dist="$root/backend/dist"
+# Works in Git Bash on Windows (where only "python" exists) as well as macOS/Linux.
+py="$(command -v python || command -v python3 || true)"
+[ -n "$py" ] || { echo "Python not found. Activate the virtual environment first." >&2; exit 1; }
 rm -rf "$dist"
 mkdir -p "$dist"
-python3 -m pip install --quiet \
+"$py" -m pip install --quiet \
   --target "$dist" \
   --platform manylinux2014_x86_64 \
   --implementation cp \
