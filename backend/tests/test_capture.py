@@ -21,7 +21,10 @@ JPEG = b"\xff\xd8\xff\xe0picture"
 
 
 class FakeRing:
-    """Answers image requests with the queued statuses, then with an image."""
+    """Answers image requests with the queued statuses, then with an image.
+
+    Like Ring, it reports missing media (416, 425) from the pre-signed URL, not the first request.
+    """
 
     def __init__(self, *statuses, content=JPEG):
         self.statuses = list(statuses)
@@ -34,10 +37,14 @@ class FakeRing:
             self.refreshes += 1
             return httpx.Response(200, json={"access_token": "new", "refresh_token": "new-rt", "expires_in": 14400})
         if req.url.host == "media.example":
+            if "status" in req.url.params:
+                return httpx.Response(int(req.url.params["status"]))
             headers = {"content-type": "image/jpeg", "x-media-timestamp": str(EVENT_MS + 2000)}
             return httpx.Response(200, content=self.content, headers=headers)
         self.requests.append(req)
         status = self.statuses.pop(0) if self.statuses else 303
+        if status in (416, 425):
+            return httpx.Response(303, headers={"Location": f"https://media.example/i?status={status}"})
         return httpx.Response(status, headers={"Location": "https://media.example/i?sig=secret"})
 
 
@@ -69,13 +76,13 @@ def test_motion_saves_the_latest_image_since_the_event():
 
 
 def test_waits_when_the_image_is_not_ready():
-    _, store, capture, sleeps = setup(404, 425)
+    _, store, capture, sleeps = setup(416, 425)
     handle_event(motion(), store, capture)
     assert len(capture.images.images) == 1 and sleeps == [3, 7]
 
 
 def test_still_no_image_goes_back_to_the_queue_until_the_last_attempt():
-    _, store, capture, _ = setup(*[404] * 8)
+    _, store, capture, _ = setup(*[416] * 8)
     with pytest.raises(ImageNotReady):
         handle_event(motion(), store, capture)
     handle_event(motion(), store, capture, last_attempt=True)
@@ -89,8 +96,9 @@ def test_does_not_start_an_attempt_without_enough_time():
     assert fake.requests == []
 
 
-def test_refused_request_is_not_retried():
-    fake, store, capture, sleeps = setup(406)
+@pytest.mark.parametrize("status", [400, 403, 404, 406])
+def test_refused_request_is_not_retried(status):
+    fake, store, capture, sleeps = setup(status)
     handle_event(motion(), store, capture)
     assert len(fake.requests) == 1 and sleeps == [] and capture.images.images == {}
 
@@ -153,7 +161,7 @@ def test_s3_store_saves_and_deletes():
 
 
 def test_worker_handler_returns_only_the_event_without_an_image(monkeypatch):
-    _, store, capture, _ = setup(*[404] * 4)
+    _, store, capture, _ = setup(*[416] * 4)
     monkeypatch.setattr(handlers, "_store", lambda: store)
     monkeypatch.setattr(handlers, "_capture", lambda: capture)
 

@@ -67,7 +67,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 
 ## Open questions
 
-- [ ] Confirm the image download request format on the first real call (taken from a community client; Ring's docs couldn't be read when it was written).
+- [x] Confirm the image download request format. Checked against Ring's Image Snapshots docs on Dec 23, 2026; it matches.
 - [ ] Confirm how cameras and sensors differ in the real device list.
 - [ ] Check whether Ring answers 406 to Lambda's IP addresses. If Ring support needs a fixed IP, that means a NAT gateway with an Elastic IP (about $35 a month).
 - [ ] Decide what "persistent" means once we see how often the camera captures images. Raise at Ring office hours (Dec 15, 2026, 2-3 PM ET).

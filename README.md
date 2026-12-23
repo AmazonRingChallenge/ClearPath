@@ -109,7 +109,6 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 
 ## Known gaps and open questions
 
-- **Image request body** follows the community `ringpartner` client and the release notes. The official Image Snapshots section couldn't be read while this was written, so confirm it on the first real call.
 - **Routes aren't checked before capturing.** Every motion event on a linked account saves an image, while the consent page promises images only for the routes the resident marks. That's fine for staging with our own camera. Capture only for cameras with a marked route before anyone else links an account.
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).

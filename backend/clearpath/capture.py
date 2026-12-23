@@ -28,8 +28,9 @@ MIN_SECONDS_PER_ATTEMPT = 40
 WINDOW_LEAD_MS = 5_000
 MAX_WINDOW_MS = 24 * 60 * 60 * 1000  # Ring's limit for latest_in_range
 
-# No image yet (404, 416, 425), rate limited (429), or trouble on Ring's side.
-_TRY_AGAIN = {404, 416, 425, 429}
+# Nothing recorded in the window yet (416), recording not ready (425), or rate limited (429).
+# Ring's 404 means the device is unknown, so it isn't here.
+_TRY_AGAIN = {416, 425, 429}
 
 
 class ImageNotReady(Exception):
@@ -104,6 +105,7 @@ class ImageCapture:
             **ids,
             "bytes": len(image.content),
             "taken_ms": image.timestamp_ms,
+            "origin": image.origin,
             "seconds_after_motion": round((taken_ms - start_ms - WINDOW_LEAD_MS) / 1000, 1),
         }
         if self.images is None:
