@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "uvicorn>=0.30", "moto[dynamodb,sqs]>=5"]
+dev = ["pytest>=8", "uvicorn>=0.30", "moto[dynamodb,s3,sqs]>=5"]
 
 [build-system]
 requires = ["setuptools>=69"]

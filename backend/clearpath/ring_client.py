@@ -64,6 +64,7 @@ class Image:
     content: bytes
     content_type: str | None
     timestamp_ms: int | None
+    origin: str | None = None  # "recording" (a frame from video) or "snapshot" (a stored still)
 
 
 class RingClient:
@@ -190,7 +191,8 @@ class RingClient:
 
         Either at_ms (within the last 180 days) or start_ms/end_ms for the latest
         image in a window of up to 24 hours. Ring answers 303 with a pre-signed URL,
-        which must be fetched WITHOUT the bearer token.
+        which must be fetched WITHOUT the bearer token. "No image" errors (416, 425)
+        come from that second request.
         """
         if at_ms is not None:
             body: dict[str, Any] = {"type": "at_timestamp", "timestamp": at_ms}
@@ -224,4 +226,5 @@ class RingClient:
             content=media.content,
             content_type=media.headers.get("content-type"),
             timestamp_ms=int(ts) if ts and ts.isdigit() else None,
+            origin=media.headers.get("x-media-origin"),
         )

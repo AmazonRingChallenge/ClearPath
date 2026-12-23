@@ -9,7 +9,7 @@ DynamoDB single-table layout (PK / SK):
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
 can be matched against a nonce and linked accounts can be refreshed in bulk.
-Only the data needed is stored: no email, no name, no images.
+Only the data needed is stored: no email, no name. Images are kept in S3 (images.py), not here.
 """
 
 from __future__ import annotations
