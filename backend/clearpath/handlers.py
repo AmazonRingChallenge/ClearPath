@@ -10,22 +10,28 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from functools import lru_cache
 
+from .capture import ImageCapture, ImageNotReady
 from .config import load_ring_credentials, load_settings
 from .events import SqsEventQueue
+from .images import S3ImageStore
+from .logs import setup_logging
 from .ring_client import RelinkRequired, RingClient
 from .store import DynamoStore
 from .tokens import get_valid_auth
 from .worker import handle_event
 
-logging.getLogger().setLevel(os.environ.get("LOG_LEVEL", "INFO"))
+setup_logging()
 log = logging.getLogger(__name__)
 
 # Refresh tokens last ~30 days. Refreshing anything older than a day keeps a
 # wide margin even if a few scheduled runs fail.
 SCHEDULED_REFRESH_AGE_SECONDS = 24 * 60 * 60
+
+# The queue moves an event to the dead-letter queue after 5 deliveries. Stop
+# looking for an image before that: a motion event without one isn't a failure.
+MAX_IMAGE_DELIVERIES = 4
 
 
 @lru_cache(maxsize=1)
@@ -40,6 +46,12 @@ def _store() -> DynamoStore:
 def _ring() -> RingClient:
     creds = load_ring_credentials()
     return RingClient(creds.client_id, creds.client_secret, load_settings().user_agent)
+
+
+@lru_cache(maxsize=1)
+def _capture() -> ImageCapture:
+    bucket = load_settings().images_bucket
+    return ImageCapture(_store(), _ring(), S3ImageStore(bucket) if bucket else None)
 
 
 @lru_cache(maxsize=1)
@@ -68,7 +80,17 @@ def worker_handler(event, context):
     failures = []
     for record in event.get("Records", []):
         try:
-            handle_event(json.loads(record["body"]), _store())
+            deliveries = int((record.get("attributes") or {}).get("ApproximateReceiveCount", 1))
+            handle_event(
+                json.loads(record["body"]),
+                _store(),
+                _capture(),
+                last_attempt=deliveries >= MAX_IMAGE_DELIVERIES,
+                seconds_left=lambda: context.get_remaining_time_in_millis() / 1000,
+            )
+        except ImageNotReady:
+            # Expected and already logged: SQS delivers the event again after the visibility timeout.
+            failures.append({"itemIdentifier": record["messageId"]})
         except Exception:
             log.exception("event processing failed", extra={"message_id": record.get("messageId")})
             failures.append({"itemIdentifier": record["messageId"]})

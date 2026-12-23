@@ -1,12 +1,12 @@
 # ClearPath progress log
 
-_Last updated: December 11, 2026_
+_Last updated: December 23, 2026_
 
 ## Where things stand
 
-The backend code is built, tested and merged to `main`. The staging deploy to AWS is about two-thirds done: the secret, table, queues, role and main function exist in **us-east-2 (Ohio)**.
+The backend code is built, tested and merged to `main`. Staging is live in **us-east-2 (Ohio)**: a Ring account is linked, and motion events from the real camera reach the worker.
 
-**Next step: Step 5b**, creating the worker and refresh functions in the Lambda console.
+**Next step: Step 9**, turning on image capture.
 
 Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
 
@@ -21,10 +21,11 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 3 | Event queues (SQS) | `clearpath-staging-events` (3 min visibility, dead-letter after 5 tries) and `clearpath-staging-events-dlq` (14 days) | Done |
 | 4 | Permissions (IAM) | Role `clearpath-staging-lambda`: `AWSLambdaBasicExecutionRole` + inline `clearpath-staging-access` (table, secret, queue only) | Done |
 | 5a | Main function (Lambda) | `clearpath-staging-api`: Python 3.12, x86_64, handler `clearpath.handlers.api_handler`, 1024 MB, 29 s | Done |
-| 5b | Worker + refresh functions (Lambda) | `clearpath-staging-worker`: `clearpath.handlers.worker_handler`, 512 MB, 2 min, SQS trigger on `clearpath-staging-events`, batch 10, report batch item failures. `clearpath-staging-refresh`: `clearpath.handlers.refresh_handler`, 512 MB, 5 min | **Next** |
-| 6 | Public API (API Gateway) | HTTP API `clearpath-staging` pointing at `clearpath-staging-api` | Not started |
-| 7 | Daily token refresh (EventBridge) | Daily rule that runs `clearpath-staging-refresh` | Not started |
-| 8 | Ring portal + test | Paste the 4 URLs, connect from the Ring app, check `/healthz` | Not started |
+| 5b | Worker + refresh functions (Lambda) | `clearpath-staging-worker`: `clearpath.handlers.worker_handler`, 512 MB, 2 min, SQS trigger on `clearpath-staging-events`, batch 10, report batch item failures. `clearpath-staging-refresh`: `clearpath.handlers.refresh_handler`, 512 MB, 5 min | Done |
+| 6 | Public API (API Gateway) | HTTP API `clearpath-staging` pointing at `clearpath-staging-api` | Done |
+| 7 | Daily token refresh (EventBridge) | Daily rule that runs `clearpath-staging-refresh` | Done |
+| 8 | Ring portal + test | Paste the 4 URLs, connect from the Ring app, check `/healthz` | Done |
+| 9 | Image capture | S3 bucket `clearpath-staging-images-<AWS account id>` (public access blocked, objects expire after 7 days), inline policy `clearpath-staging-images` on the role, `CLEARPATH_IMAGES_BUCKET` on the worker, new code zip on the worker | **Next** |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -53,13 +54,14 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Rotating refresh tokens with a per-account lock, plus a daily refresh job | Built and tested |
 | Delete all account data when the resident removes ClearPath in the Ring app | Built and tested |
 | `scripts/ring_images.py`: list devices, save the latest camera images | Built, not yet run on a real camera |
+| Image capture after motion, saved to S3 for 7 days | Built and tested, not yet run on a real camera |
 | Route marking, reference images, obstruction detection, caregiver tasks | Not started |
 
 ## Ring developer app
 
 - Created: "ClearPath", Public, scope Cameras and Doorbells only. Ring camera and sensor are set up on the development account.
 - Done: General and Compatibility listing fields (Customer: Home, Device: Camera, Indoor).
-- Waiting on the deploy: staging account-linking URLs and the webhook URL.
+- Done: staging account-linking URLs and the webhook URL.
 - Still needed: media assets, plus privacy policy, support and terms pages (needs a small website).
 - Portal text fields reject the bullet character and straight apostrophes. Use hyphens.
 
@@ -76,6 +78,8 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-23 | Image capture after motion built. Worker logs now show event types. |
+| 2026-12-23 | Staging deploy finished, Ring account linked, first motion events received from the real camera. |
 | 2026-12-11 | Staging deploy Steps 1 to 5a done in the AWS console (us-east-2). Paused before Step 5b. |
 | 2026-12-11 | [PR 2](https://github.com/AmazonRingChallenge/ClearPath/pull/2) merged: deploy steps work in Git Bash on Windows. |
 | 2026-12-11 | [PR 1](https://github.com/AmazonRingChallenge/ClearPath/pull/1) merged: backend scaffold, 20 tests, AWS CDK stack. |

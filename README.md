@@ -19,7 +19,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 ```
 Ring ──HTTPS──> API Gateway (HTTP API) ──> Api Lambda (FastAPI)
                                              ├─ DynamoDB: tokens, webhook de-dupe, refresh locks
-                                             └─ SQS events ──> Worker Lambda
+                                             └─ SQS events ──> Worker Lambda ──> S3 (camera images, 7 days)
 EventBridge (daily) ──> Refresh Lambda (keeps refresh tokens from expiring)
 Secrets Manager: clearpath/<stage>/ring  {client_id, client_secret, hmac_signing_key}
 ```
@@ -47,7 +47,13 @@ Access tokens last about 4 hours, refresh tokens about 30 days, and **refresh to
 
 ### Webhooks
 
-`POST /webhooks/ring` verifies `X-Signature` (HMAC-SHA256 over the raw body bytes, constant-time compare), de-duplicates on `meta.request_id` with a conditional write, puts the event on SQS and answers 200. If enqueueing fails it clears the de-dupe marker and answers 503 so Ring retries. The worker handles `app_integration_removed` by deleting everything stored for that account. `motion_detected` is logged for now; it's the trigger for the route checks that come next.
+`POST /webhooks/ring` verifies `X-Signature` (HMAC-SHA256 over the raw body bytes, constant-time compare), de-duplicates on `meta.request_id` with a conditional write, puts the event on SQS and answers 200. If enqueueing fails it clears the de-dupe marker and answers 503 so Ring retries. The worker handles `app_integration_removed` by deleting everything stored for that account. `motion_detected` starts image capture (below).
+
+### Image capture
+
+After `motion_detected`, the worker asks Ring for the latest image since the motion started (`capture.py`). Ring can't take a picture on demand, and an image may not be ready yet, so the worker waits and asks again (3, 7 and 15 seconds), then leaves the event on the queue. SQS brings it back about 3 minutes later, up to 4 deliveries in all, after which the worker logs that there was no image and moves on.
+
+Images are saved to the private bucket named by `CLEARPATH_IMAGES_BUCKET`, as `images/<account>/<device>/<time taken in ms>.jpg`. A lifecycle rule deletes them after 7 days, and removing ClearPath in the Ring app deletes them straight away. Without the variable, the worker still fetches the image and logs its size and age, but saves nothing. End-to-end encrypted cameras return content that can't be read; it's logged and skipped.
 
 ## Local development
 
@@ -104,6 +110,7 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 ## Known gaps and open questions
 
 - **Image request body** follows the community `ringpartner` client and the release notes. The official Image Snapshots section couldn't be read while this was written, so confirm it on the first real call.
+- **Routes aren't checked before capturing.** Every motion event on a linked account saves an image, while the consent page promises images only for the routes the resident marks. That's fine for staging with our own camera. Capture only for cameras with a marked route before anyone else links an account.
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
 - **No resident or caregiver sign-in yet.** The homepage is static. Routes, reference images, caregivers and in-app account deletion come next.

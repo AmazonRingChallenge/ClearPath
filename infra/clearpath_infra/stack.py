@@ -1,7 +1,7 @@
 """ClearPath AWS stack.
 
   HTTP API Gateway -> API Lambda (FastAPI)  -> DynamoDB (tokens, dedupe, locks)
-                                            -> SQS events queue -> Worker Lambda
+                                            -> SQS events queue -> Worker Lambda -> S3 (camera images)
   EventBridge (daily) -> Refresh Lambda (keeps every linked account's tokens fresh)
   Secrets Manager: Ring client id / client secret / HMAC signing key (values set by hand)
 """
@@ -19,6 +19,7 @@ from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_lambda_event_sources as sources
 from aws_cdk import aws_logs as logs
+from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_secretsmanager as secretsmanager
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
@@ -64,6 +65,18 @@ class ClearPathStack(Stack):
                     partition_key=dynamodb.Attribute(name="status", type=dynamodb.AttributeType.STRING),
                 )
             ],
+        )
+
+        # Camera images are sensitive: private, encrypted, and deleted after a week.
+        images = s3.Bucket(
+            self,
+            "Images",
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            encryption=s3.BucketEncryption.S3_MANAGED,
+            enforce_ssl=True,
+            lifecycle_rules=[s3.LifecycleRule(expiration=Duration.days(7))],
+            removal_policy=removal,
+            auto_delete_objects=not is_prod,
         )
 
         dlq = sqs.Queue(
@@ -118,6 +131,8 @@ class ClearPathStack(Stack):
             table.grant_read_write_data(f)
             ring_secret.grant_read(f)
         events_queue.grant_send_messages(api_fn)
+        images.grant_read_write(worker_fn)
+        worker_fn.add_environment("CLEARPATH_IMAGES_BUCKET", images.bucket_name)
 
         worker_fn.add_event_source(
             sources.SqsEventSource(events_queue, batch_size=10, report_batch_item_failures=True)
@@ -144,4 +159,5 @@ class ClearPathStack(Stack):
         CfnOutput(self, "TokenExchangeUrl", value=f"{base}/oauth/token", description="Ring portal: Token Exchange URL")
         CfnOutput(self, "WebhookUrl", value=f"{base}/webhooks/ring", description="Ring portal: Webhook URL")
         CfnOutput(self, "RingSecretName", value=ring_secret.secret_name)
+        CfnOutput(self, "ImagesBucketName", value=images.bucket_name)
         CfnOutput(self, "TableName", value=table.table_name)

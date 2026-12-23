@@ -3,14 +3,27 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
+from .capture import ImageCapture
 from .store import Store
 
 log = logging.getLogger(__name__)
 
 
-def handle_event(payload: dict[str, Any], store: Store) -> None:
+# Motion events that come from sound, so there is nothing new to see.
+NOT_CAMERA_MOTION = {"glass_break"}
+
+
+def handle_event(
+    payload: dict[str, Any],
+    store: Store,
+    capture: ImageCapture | None = None,
+    *,
+    last_attempt: bool = False,
+    seconds_left: Callable[[], float] = lambda: float("inf"),
+) -> None:
     meta = payload.get("meta") or {}
     data = payload.get("data") or {}
     event_type = data.get("type")
@@ -23,17 +36,28 @@ def handle_event(payload: dict[str, Any], store: Store) -> None:
         # the tokens; delete everything stored for this account straight away.
         if account_id:
             store.delete_account(account_id)
+            if capture and capture.images:
+                capture.images.delete_account(account_id)
             log.info("integration removed; account data deleted", extra={"account_id": account_id})
         else:
             log.warning("app_integration_removed without an account id")
     elif event_type == "motion_detected":
-        # Next step: after motion, pull the latest image for each monitored route
-        # and compare it with the approved reference image. A person walking by
-        # is a trigger for capturing an image, never a hazard in itself.
-        log.info(
-            "motion detected",
-            extra={"account_id": account_id, "device": device, "sub_type": attrs.get("sub_type")},
-        )
+        # A person walking by is a trigger for capturing an image, never a hazard
+        # in itself. Next step: compare the image with the approved reference image.
+        sub_type = attrs.get("sub_type")
+        log.info("motion detected", extra={"account_id": account_id, "device": device, "sub_type": sub_type})
+        if capture is None or not account_id or not device or sub_type in NOT_CAMERA_MOTION:
+            return
+        # Devices with several cameras say which ones saw motion; Ring returns one image per request.
+        for component_id in attrs.get("component_ids") or [None]:
+            capture.after_motion(
+                account_id,
+                device,
+                attrs.get("timestamp"),
+                component_id=component_id,
+                last_attempt=last_attempt,
+                seconds_left=seconds_left,
+            )
     elif event_type in {
         "app_integration_added",
         "device_added",

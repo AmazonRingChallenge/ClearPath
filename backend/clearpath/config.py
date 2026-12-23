@@ -26,6 +26,7 @@ class Settings:
     table_name: str | None
     events_queue_url: str | None
     secret_arn: str | None
+    images_bucket: str | None = None
     app_name: str = "ClearPath"
     app_version: str = "0.1.0"
 
@@ -40,6 +41,7 @@ def load_settings() -> Settings:
         table_name=os.environ.get("CLEARPATH_TABLE"),
         events_queue_url=os.environ.get("CLEARPATH_EVENTS_QUEUE_URL"),
         secret_arn=os.environ.get("RING_SECRET_ARN"),
+        images_bucket=os.environ.get("CLEARPATH_IMAGES_BUCKET"),
     )
 
 
