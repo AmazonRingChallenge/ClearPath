@@ -6,6 +6,7 @@ Routes that the Ring Developer Portal points at:
   POST /ring/link        the resident confirms on our page; we finish the link with Ring
   POST /oauth/token      Token Exchange URL (Ring posts the one-time authorization code)
   POST /webhooks/ring    Webhook URL (signed events)
+The page for choosing a picture and drawing the walking route is in walking_routes.py.
 GET on /oauth/token and /webhooks/ring answers the portal's reachability probe.
 """
 
@@ -25,8 +26,11 @@ from starlette.concurrency import run_in_threadpool
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
 from .events import EventQueue
+from .images import ImageStore
 from .ring_client import RingAuth, RingClient, RingError
+from .sessions import sign_in
 from .store import Store, TokenRecord
+from .walking_routes import create_router, static_files
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +41,7 @@ class Deps:
     queue: EventQueue
     ring: RingClient
     creds: RingCredentials
+    images: ImageStore | None = None
 
 
 # ── Pages ───────────────────────────────────────────────────────────────────
@@ -49,8 +54,8 @@ _PAGE = """<!DOCTYPE html>
  body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1.25rem;
  line-height:1.6;color:#1b1f24;font-size:1.125rem}}
  h1{{font-size:1.75rem;line-height:1.25}} .muted{{color:#57606a;font-size:1rem}}
- button{{font-size:1.125rem;padding:.75rem 1.5rem;border-radius:.5rem;border:0;background:#1f6feb;color:#fff;cursor:pointer}}
- button:focus-visible{{outline:3px solid #0b3d91;outline-offset:2px}}
+ button,.button{{display:inline-block;text-decoration:none;font-size:1.125rem;padding:.75rem 1.5rem;border-radius:.5rem;border:0;background:#1f6feb;color:#fff;cursor:pointer}}
+ button:focus-visible,.button:focus-visible{{outline:3px solid #0b3d91;outline-offset:2px}}
 </style></head><body><main>{body}</main></body></html>"""
 
 
@@ -66,6 +71,7 @@ people you choose help clear them.</p>
 <p>ClearPath watches the room, not the person. It does not recognise faces or identify anyone.</p>
 <p class="muted">ClearPath is not a medical device and does not prevent falls. It points out
 possible obstructions so they can be checked.</p>
+<p><a href="/routes">Set up your walking route</a></p>
 <p class="muted">To connect or disconnect ClearPath, use the Ring app.</p>
 """
 
@@ -79,6 +85,8 @@ Please open ClearPath in the Ring app and choose Connect again.</p>
 def create_app(deps: Deps) -> FastAPI:
     app = FastAPI(title="ClearPath", docs_url=None, redoc_url=None, openapi_url=None)
     signing_key = deps.creds.hmac_signing_key
+    app.include_router(create_router(deps.store, deps.images))
+    app.mount("/static", static_files)
 
     @app.get("/", response_class=HTMLResponse)
     def homepage() -> HTMLResponse:
@@ -173,10 +181,20 @@ at any time in the Ring app, and ClearPath then deletes your data.</p>
                 502,
             )
         log.info("account linked", extra={"account_id": matched.account_id})
-        return page(
+        response = page(
             "Connected",
-            "<h1>ClearPath is connected</h1><p>You can close this page. Next, you'll choose the walking routes to watch.</p>",
+            f"""
+<h1>ClearPath is connected</h1>
+<p>Connected as {html.escape(matched.account_identifier)}.</p>
+<p>Next, choose a clear picture from your camera and draw the walking route on it.</p>
+<p><a class="button" href="/routes">Set up your walking route</a></p>
+<p class="muted">You're signed in to ClearPath in this browser. If other people use this device,
+sign out when you're done.</p>
+""",
         )
+        # The nonce proved which Ring account this is, so no password is needed.
+        sign_in(deps.store, response, matched.account_id)
+        return response
 
     # ── Webhooks ────────────────────────────────────────────────────────────
     @app.get("/webhooks/ring")

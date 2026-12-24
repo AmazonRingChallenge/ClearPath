@@ -8,7 +8,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 
 | Path | What's inside |
 |---|---|
-| `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh |
+| `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh, image capture, the walking-route page |
 | `backend/tests/` | pytest suite (Ring is mocked; DynamoDB is mocked with moto) |
 | `infra/` | AWS CDK (Python): HTTP API, Lambdas, DynamoDB, SQS, Secrets Manager, daily refresh |
 | `scripts/ring_images.py` | Lists devices and saves the latest image from each camera |
@@ -18,7 +18,8 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 
 ```
 Ring ──HTTPS──> API Gateway (HTTP API) ──> Api Lambda (FastAPI)
-                                             ├─ DynamoDB: tokens, webhook de-dupe, refresh locks
+                                             ├─ DynamoDB: tokens, sign-ins, walking routes, webhook de-dupe, refresh locks
+                                             ├─ S3 (read pictures, keep approved ones)
                                              └─ SQS events ──> Worker Lambda ──> S3 (camera images, 7 days)
 EventBridge (daily) ──> Refresh Lambda (keeps refresh tokens from expiring)
 Secrets Manager: clearpath/<stage>/ring  {client_id, client_secret, hmac_signing_key}
@@ -53,7 +54,19 @@ Access tokens last about 4 hours, refresh tokens about 30 days, and **refresh to
 
 After `motion_detected`, the worker asks Ring for the latest image since the motion started (`capture.py`). Ring can't take a picture on demand, and an image may not be ready yet, so the worker waits and asks again (3, 7 and 15 seconds), then leaves the event on the queue. SQS brings it back about 3 minutes later, up to 4 deliveries in all, after which the worker logs that there was no image and moves on.
 
-Images are saved to the private bucket named by `CLEARPATH_IMAGES_BUCKET`, as `images/<account>/<device>/<time taken in ms>.jpg`. A lifecycle rule deletes them after 7 days, and removing ClearPath in the Ring app deletes them straight away. Without the variable, the worker still fetches the image and logs its size and age, but saves nothing. End-to-end encrypted cameras return content that can't be read; it's logged and skipped.
+Images are saved to the private bucket named by `CLEARPATH_IMAGES_BUCKET`, as `images/<account>/<device>/<time taken in ms>.jpg`. A lifecycle rule on the `images/` prefix deletes them after 7 days, and removing ClearPath in the Ring app deletes them straight away. Without the variable, the worker still fetches the image and logs its size and age, but saves nothing. End-to-end encrypted cameras return content that can't be read; it's logged and skipped.
+
+### Sign-in
+
+There is no password. Finishing account linking proves which Ring account the resident has, so it also signs them in on that browser (Ring calls this passwordless linking). The cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, lasts 90 days from the last visit to `/routes`, and only a hash of its token is stored (`sessions.py`). Removing ClearPath in the Ring app signs every browser out.
+
+### Walking routes
+
+`/routes` is where the resident picks a saved picture, confirms it shows the route clear, and marks the route on it (`walking_routes.py`, `static/`). Every request needs a sign-in, the account comes only from that sign-in, and pictures pass through the API rather than S3 links.
+
+- The approved picture is copied to `reference/<account>/<camera>/<time taken in ms>.jpg`, which the 7-day rule must not cover. If the bucket's rule would delete it, the Api Lambda logs an error saying so.
+- The route is stored as a polygon of 3 to 20 corners. Each corner is a share (0 to 1) of the picture's width and height. The top 12% is off limits because Ring's watermark covers its corners.
+- Each camera has one route. Saving again replaces the route and deletes the picture it used if that changed.
 
 ## Local development
 
@@ -69,6 +82,13 @@ Run the API with in-memory storage (pages and webhooks only; Ring can't call bac
 ```bash
 cp ../.env.example ../.env   # fill in, then export the values
 python -m clearpath.local    # http://127.0.0.1:8000
+```
+
+Try the walking-route page with your own `.jpg` files, without Ring or AWS:
+
+```bash
+CLEARPATH_SAMPLE_PICTURES=path/to/pictures python -m clearpath.local
+# then open http://localhost:8000/local/sign-in
 ```
 
 ## Deploying (staging)
@@ -109,8 +129,9 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 
 ## Known gaps and open questions
 
-- **Routes aren't checked before capturing.** Every motion event on a linked account saves an image, while the consent page promises images only for the routes the resident marks. That's fine for staging with our own camera. Capture only for cameras with a marked route before anyone else links an account.
+- **Routes aren't checked before capturing.** Every motion event on a linked account saves an image, while the consent page promises images only for the routes the resident marks. That's fine for staging with our own camera. The resident also needs some pictures before they can mark a route. Settle this before anyone else links an account: either change the consent wording, or capture only until a route is marked and then only for that camera.
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
-- **No resident or caregiver sign-in yet.** The homepage is static. Routes, reference images, caregivers and in-app account deletion come next.
+- **Signing in on a second device means linking again.** Ring allows one link per account, so the resident has to remove ClearPath, which deletes their route, and connect again. Add another way to sign in, such as an emailed link, before launch.
+- **Not built yet:** obstruction detection, caregivers, and in-app account deletion.
 - **Custom domain**: staging uses the `execute-api` URL. Add a domain before certification so the URLs don't change between stacks.

@@ -1,19 +1,51 @@
 """Where captured camera images are kept.
 
-Images live in one private S3 bucket, under images/<account>/<device>/. The
-bucket's lifecycle rule deletes them after a few days (set in infra or in the
-console), and everything for an account goes when the resident removes ClearPath.
+Images live in one private S3 bucket:
+
+  images/<account>/<device>/<taken_ms>.jpg      every captured image
+  reference/<account>/<device>/<taken_ms>.jpg   copies the resident approved as "route clear"
+
+The bucket's lifecycle rule deletes images/ after a few days (set in infra or in
+the console). It must not cover reference/, which is kept while the route uses it.
+Everything for an account goes when the resident removes ClearPath.
 Camera images are sensitive: never log them, and never make them public.
 """
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
 from typing import Protocol
 from urllib.parse import quote
+
+log = logging.getLogger(__name__)
 
 
 def account_prefix(account_id: str) -> str:
     return f"images/{quote(account_id, safe='')}/"
+
+
+def reference_prefix(account_id: str) -> str:
+    return f"reference/{quote(account_id, safe='')}/"
+
+
+def reference_key(account_id: str, camera: str, taken_ms: int) -> str:
+    return f"{reference_prefix(account_id)}{camera}/{taken_ms}.jpg"
+
+
+def picture_key(account_id: str, camera: str, taken_ms: int) -> str:
+    """`camera` is the part of the key that image_key builds from the device and component ids."""
+    return f"{account_prefix(account_id)}{camera}/{taken_ms}.jpg"
+
+
+def _parse_pictures(account_id: str, keys: list[str]) -> list[tuple[str, int]]:
+    pictures = []
+    for key in keys:
+        camera, _, name = key.removeprefix(account_prefix(account_id)).rpartition("/")
+        taken = name.removesuffix(".jpg")
+        if camera and taken.isdigit():
+            pictures.append((camera, int(taken)))
+    return pictures
 
 
 def image_key(account_id: str, device_id: str, taken_ms: int, component_id: str | None = None) -> str:
@@ -21,16 +53,21 @@ def image_key(account_id: str, device_id: str, taken_ms: int, component_id: str 
     camera = quote(device_id, safe="")
     if component_id is not None:
         camera += f"/{quote(component_id, safe='')}"
-    return f"{account_prefix(account_id)}{camera}/{taken_ms}.jpg"
+    return picture_key(account_id, camera, taken_ms)
 
 
 class ImageStore(Protocol):
     def put(self, key: str, content: bytes) -> None: ...
+    def list_pictures(self, account_id: str) -> list[tuple[str, int]]: ...  # (camera, taken_ms)
+    def get_picture(self, account_id: str, camera: str, taken_ms: int) -> bytes | None: ...
+    def put_reference(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> None: ...
+    def get_reference(self, account_id: str, camera: str, taken_ms: int) -> bytes | None: ...
+    def delete_reference(self, account_id: str, camera: str, taken_ms: int) -> None: ...
     def delete_account(self, account_id: str) -> None: ...
 
 
 class MemoryImageStore:
-    """Tests: keeps images in a dict."""
+    """Tests and local runs: keeps images in a dict."""
 
     def __init__(self) -> None:
         self.images: dict[str, bytes] = {}
@@ -38,9 +75,24 @@ class MemoryImageStore:
     def put(self, key: str, content: bytes) -> None:
         self.images[key] = content
 
+    def list_pictures(self, account_id: str) -> list[tuple[str, int]]:
+        return _parse_pictures(account_id, [k for k in self.images if k.startswith(account_prefix(account_id))])
+
+    def get_picture(self, account_id: str, camera: str, taken_ms: int) -> bytes | None:
+        return self.images.get(picture_key(account_id, camera, taken_ms))
+
+    def put_reference(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> None:
+        self.images[reference_key(account_id, camera, taken_ms)] = content
+
+    def get_reference(self, account_id: str, camera: str, taken_ms: int) -> bytes | None:
+        return self.images.get(reference_key(account_id, camera, taken_ms))
+
+    def delete_reference(self, account_id: str, camera: str, taken_ms: int) -> None:
+        self.images.pop(reference_key(account_id, camera, taken_ms), None)
+
     def delete_account(self, account_id: str) -> None:
-        prefix = account_prefix(account_id)
-        self.images = {k: v for k, v in self.images.items() if not k.startswith(prefix)}
+        prefixes = (account_prefix(account_id), reference_prefix(account_id))
+        self.images = {k: v for k, v in self.images.items() if not k.startswith(prefixes)}
 
 
 class S3ImageStore:
@@ -55,14 +107,48 @@ class S3ImageStore:
     def put(self, key: str, content: bytes) -> None:
         self.client.put_object(Bucket=self.bucket, Key=key, Body=content, ContentType="image/jpeg")
 
-    def delete_account(self, account_id: str) -> None:
-        pages = self.client.get_paginator("list_objects_v2").paginate(
-            Bucket=self.bucket, Prefix=account_prefix(account_id)
+    def _keys(self, prefix: str) -> Iterator[list[str]]:
+        """Keys under a prefix, up to 1,000 at a time."""
+        for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
+            if page.get("Contents"):
+                yield [o["Key"] for o in page["Contents"]]
+
+    def _get(self, key: str) -> bytes | None:
+        try:
+            return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        except self.client.exceptions.NoSuchKey:
+            return None
+
+    def list_pictures(self, account_id: str) -> list[tuple[str, int]]:
+        return [p for keys in self._keys(account_prefix(account_id)) for p in _parse_pictures(account_id, keys)]
+
+    def get_picture(self, account_id: str, camera: str, taken_ms: int) -> bytes | None:
+        return self._get(picture_key(account_id, camera, taken_ms))
+
+    def put_reference(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> None:
+        result = self.client.put_object(
+            Bucket=self.bucket,
+            Key=reference_key(account_id, camera, taken_ms),
+            Body=content,
+            ContentType="image/jpeg",
         )
-        for page in pages:
-            keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
-            if not keys:
-                continue
+        # S3 only sends this when a lifecycle rule is going to delete the object.
+        if result.get("Expiration"):
+            log.error("the reference image will expire: limit the bucket's lifecycle rule to the images/ prefix")
+
+    def get_reference(self, account_id: str, camera: str, taken_ms: int) -> bytes | None:
+        return self._get(reference_key(account_id, camera, taken_ms))
+
+    def delete_reference(self, account_id: str, camera: str, taken_ms: int) -> None:
+        self.client.delete_object(Bucket=self.bucket, Key=reference_key(account_id, camera, taken_ms))
+
+    def delete_account(self, account_id: str) -> None:
+        for prefix in (account_prefix(account_id), reference_prefix(account_id)):
+            self._delete_prefix(prefix)
+
+    def _delete_prefix(self, prefix: str) -> None:
+        for page in self._keys(prefix):
+            keys = [{"Key": key} for key in page]
             result = self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True})
             if result.get("Errors"):
                 # Raise so the event is retried: a removal must not leave images behind.

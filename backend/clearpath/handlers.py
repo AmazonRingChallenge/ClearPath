@@ -49,9 +49,14 @@ def _ring() -> RingClient:
 
 
 @lru_cache(maxsize=1)
-def _capture() -> ImageCapture:
+def _images() -> S3ImageStore | None:
     bucket = load_settings().images_bucket
-    return ImageCapture(_store(), _ring(), S3ImageStore(bucket) if bucket else None)
+    return S3ImageStore(bucket) if bucket else None
+
+
+@lru_cache(maxsize=1)
+def _capture() -> ImageCapture:
+    return ImageCapture(_store(), _ring(), _images())
 
 
 @lru_cache(maxsize=1)
@@ -68,6 +73,7 @@ def _api():
         queue=SqsEventQueue(settings.events_queue_url),
         ring=_ring(),
         creds=load_ring_credentials(),
+        images=_images(),
     )
     return Mangum(create_app(deps), lifespan="off")
 
