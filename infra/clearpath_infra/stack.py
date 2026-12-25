@@ -67,14 +67,15 @@ class ClearPathStack(Stack):
             ],
         )
 
-        # Camera images are sensitive: private, encrypted, and deleted after a week.
+        # Camera images are sensitive: private, encrypted, and deleted after a week. The rule leaves
+        # out reference/, which holds the pictures the resident approved.
         images = s3.Bucket(
             self,
             "Images",
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
             encryption=s3.BucketEncryption.S3_MANAGED,
             enforce_ssl=True,
-            lifecycle_rules=[s3.LifecycleRule(expiration=Duration.days(7))],
+            lifecycle_rules=[s3.LifecycleRule(prefix="images/", expiration=Duration.days(7))],
             removal_policy=removal,
             auto_delete_objects=not is_prod,
         )
@@ -131,8 +132,9 @@ class ClearPathStack(Stack):
             table.grant_read_write_data(f)
             ring_secret.grant_read(f)
         events_queue.grant_send_messages(api_fn)
-        images.grant_read_write(worker_fn)
-        worker_fn.add_environment("CLEARPATH_IMAGES_BUCKET", images.bucket_name)
+        for f in (api_fn, worker_fn):
+            images.grant_read_write(f)
+            f.add_environment("CLEARPATH_IMAGES_BUCKET", images.bucket_name)
 
         worker_fn.add_event_source(
             sources.SqsEventSource(events_queue, batch_size=10, report_batch_item_failures=True)

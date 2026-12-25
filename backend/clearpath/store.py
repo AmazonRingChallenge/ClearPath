@@ -1,10 +1,12 @@
-"""Persistence for Ring tokens, webhook de-duplication and refresh locks.
+"""Persistence for Ring tokens, walking routes, sign-ins, webhook de-duplication and refresh locks.
 
 DynamoDB single-table layout (PK / SK):
 
   ACCOUNT#<ring_account_id> / PENDING        tokens between exchange and link (15 min TTL)
   ACCOUNT#<ring_account_id> / TOKEN          the linked account's current token pair
   ACCOUNT#<ring_account_id> / REFRESH_LOCK   short lease so only one refresh runs at a time
+  ACCOUNT#<ring_account_id> / SESSION#<hash>     a browser the resident is signed in on (TTL)
+  ACCOUNT#<ring_account_id> / ROUTE#<camera>     the walking route drawn for a camera
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
@@ -14,6 +16,7 @@ Only the data needed is stored: no email, no name. Images are kept in S3 (images
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -34,6 +37,15 @@ class TokenRecord:
     account_identifier: str = "ClearPath account"  # masked label Ring shows the resident
 
 
+@dataclass
+class WalkingRoute:
+    account_id: str
+    camera: str  # device id, plus /component for devices with several cameras (see images.image_key)
+    taken_ms: int  # the approved reference image
+    points: list[tuple[float, float]]  # polygon corners, as shares of the image's width and height
+    updated_at: int  # epoch seconds
+
+
 class Store(Protocol):
     def put_pending(self, record: TokenRecord) -> None: ...
     def list_pending(self) -> list[TokenRecord]: ...
@@ -45,6 +57,11 @@ class Store(Protocol):
     def release_refresh_lock(self, account_id: str, owner: str) -> None: ...
     def mark_webhook_seen(self, request_id: str) -> bool: ...
     def unmark_webhook_seen(self, request_id: str) -> None: ...
+    def put_session(self, account_id: str, token_hash: str, seconds: int) -> None: ...
+    def has_session(self, account_id: str, token_hash: str) -> bool: ...
+    def delete_session(self, account_id: str, token_hash: str) -> None: ...
+    def put_route(self, route: WalkingRoute) -> WalkingRoute | None: ...  # returns the one it replaced
+    def list_routes(self, account_id: str) -> list[WalkingRoute]: ...
     def delete_account(self, account_id: str) -> None: ...
 
 
@@ -58,6 +75,8 @@ class MemoryStore:
         self.linked: dict[str, TokenRecord] = {}
         self.locks: dict[str, tuple[str, float]] = {}
         self.webhooks: set[str] = set()
+        self.sessions: dict[tuple[str, str], float] = {}
+        self.routes: dict[tuple[str, str], WalkingRoute] = {}
 
     def put_pending(self, record: TokenRecord) -> None:
         with self._lock:
@@ -117,11 +136,35 @@ class MemoryStore:
         with self._lock:
             self.webhooks.discard(request_id)
 
+    def put_session(self, account_id: str, token_hash: str, seconds: int) -> None:
+        with self._lock:
+            self.sessions[account_id, token_hash] = time.time() + seconds
+
+    def has_session(self, account_id: str, token_hash: str) -> bool:
+        with self._lock:
+            return self.sessions.get((account_id, token_hash), 0) > time.time()
+
+    def delete_session(self, account_id: str, token_hash: str) -> None:
+        with self._lock:
+            self.sessions.pop((account_id, token_hash), None)
+
+    def put_route(self, route: WalkingRoute) -> WalkingRoute | None:
+        with self._lock:
+            old = self.routes.get((route.account_id, route.camera))
+            self.routes[route.account_id, route.camera] = route
+            return old
+
+    def list_routes(self, account_id: str) -> list[WalkingRoute]:
+        with self._lock:
+            return [r for (owner, _), r in self.routes.items() if owner == account_id]
+
     def delete_account(self, account_id: str) -> None:
         with self._lock:
             self.pending.pop(account_id, None)
             self.linked.pop(account_id, None)
             self.locks.pop(account_id, None)
+            self.sessions = {k: v for k, v in self.sessions.items() if k[0] != account_id}
+            self.routes = {k: v for k, v in self.routes.items() if k[0] != account_id}
 
 
 # ── DynamoDB store ─────────────────────────────────────────────────────────
@@ -266,6 +309,43 @@ class DynamoStore:
 
     def unmark_webhook_seen(self, request_id: str) -> None:
         self.table.delete_item(Key={"PK": f"WEBHOOK#{request_id}", "SK": "SEEN"})
+
+    def put_session(self, account_id: str, token_hash: str, seconds: int) -> None:
+        self.table.put_item(
+            Item={"PK": _pk(account_id), "SK": f"SESSION#{token_hash}", "ttl": int(time.time()) + seconds}
+        )
+
+    def has_session(self, account_id: str, token_hash: str) -> bool:
+        key = {"PK": _pk(account_id), "SK": f"SESSION#{token_hash}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return bool(item) and int(item["ttl"]) > time.time()
+
+    def delete_session(self, account_id: str, token_hash: str) -> None:
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"SESSION#{token_hash}"})
+
+    @staticmethod
+    def _to_route(item: dict) -> WalkingRoute:
+        return WalkingRoute(
+            account_id=item["account_id"],
+            camera=item["camera"],
+            taken_ms=int(item["taken_ms"]),
+            points=[(x, y) for x, y in json.loads(item["points"])],
+            updated_at=int(item["updated_at"]),
+        )
+
+    def put_route(self, route: WalkingRoute) -> WalkingRoute | None:
+        # Points are saved as JSON because DynamoDB's client doesn't accept floats.
+        item = {**asdict(route), "points": json.dumps(route.points)}
+        old = self.table.put_item(
+            Item={"PK": _pk(route.account_id), "SK": f"ROUTE#{route.camera}", **item}, ReturnValues="ALL_OLD"
+        ).get("Attributes")
+        return self._to_route(old) if old else None
+
+    def list_routes(self, account_id: str) -> list[WalkingRoute]:
+        condition = self._Key("PK").eq(_pk(account_id)) & self._Key("SK").begins_with("ROUTE#")
+        # A home has a handful of cameras, far below the 1 MB that one query returns.
+        page = self.table.query(KeyConditionExpression=condition, ConsistentRead=True)
+        return [self._to_route(i) for i in page["Items"]]
 
     def delete_account(self, account_id: str) -> None:
         """Delete every item stored for this Ring account."""

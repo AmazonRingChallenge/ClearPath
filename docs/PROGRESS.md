@@ -1,12 +1,12 @@
 # ClearPath progress log
 
-_Last updated: December 23, 2026_
+_Last updated: December 24, 2026_
 
 ## Where things stand
 
-The backend code is built, tested and merged to `main`. Staging is live in **us-east-2 (Ohio)**: a Ring account is linked, and motion events from the real camera reach the worker.
+The backend code is built, tested and merged to `main`. Staging is live in **us-east-2 (Ohio)**: a Ring account is linked, and pictures from the real camera are saved after motion.
 
-**Next step: Step 9**, turning on image capture.
+**Next step: Step 10**, turning on the walking-route page.
 
 Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
 
@@ -25,7 +25,8 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 6 | Public API (API Gateway) | HTTP API `clearpath-staging` pointing at `clearpath-staging-api` | Done |
 | 7 | Daily token refresh (EventBridge) | Daily rule that runs `clearpath-staging-refresh` | Done |
 | 8 | Ring portal + test | Paste the 4 URLs, connect from the Ring app, check `/healthz` | Done |
-| 9 | Image capture | S3 bucket `clearpath-staging-images-<AWS account id>` (public access blocked, objects expire after 7 days), inline policy `clearpath-staging-images` on the role, `CLEARPATH_IMAGES_BUCKET` on the worker, new code zip on the worker | **Next** |
+| 9 | Image capture | S3 bucket `clearpath-staging-images-<AWS account id>` (public access blocked, objects expire after 7 days), inline policy `clearpath-staging-images` on the role, `CLEARPATH_IMAGES_BUCKET` on the worker, new code zip on the worker | Done |
+| 10 | Walking-route page | Limit the bucket's lifecycle rule to the prefix `images/`. New code zip on `clearpath-staging-api` and `clearpath-staging-worker`. `CLEARPATH_IMAGES_BUCKET` on `clearpath-staging-api`. Then remove and reconnect ClearPath in Ring once, to sign in | **Next** |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -54,8 +55,9 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Rotating refresh tokens with a per-account lock, plus a daily refresh job | Built and tested |
 | Delete all account data when the resident removes ClearPath in the Ring app | Built and tested |
 | `scripts/ring_images.py`: list devices, save the latest camera images | Built, not yet run on a real camera |
-| Image capture after motion, saved to S3 for 7 days | Built and tested, not yet run on a real camera |
-| Route marking, reference images, obstruction detection, caregiver tasks | Not started |
+| Image capture after motion, saved to S3 for 7 days | Working on the real camera |
+| Sign-in, approving a clear picture, marking the walking route | Built and tested with sample pictures, not yet on staging |
+| Obstruction detection, caregiver tasks | Not started |
 
 ## Ring developer app
 
@@ -78,6 +80,8 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-24 | Walking-route page built: sign-in through Ring, approve a clear picture, mark the route. |
+| 2026-12-24 | Image capture turned on in staging. First pictures saved from the real camera. |
 | 2026-12-23 | Image capture after motion built. Worker logs now show event types. |
 | 2026-12-23 | Staging deploy finished, Ring account linked, first motion events received from the real camera. |
 | 2026-12-11 | Staging deploy Steps 1 to 5a done in the AWS console (us-east-2). Paused before Step 5b. |
