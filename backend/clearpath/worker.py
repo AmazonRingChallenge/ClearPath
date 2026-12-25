@@ -43,7 +43,8 @@ def handle_event(
             log.warning("app_integration_removed without an account id")
     elif event_type == "motion_detected":
         # A person walking by is a trigger for capturing an image, never a hazard
-        # in itself. Next step: compare the image with the approved reference image.
+        # in itself. capture.py passes the image on to obstructions.py, which looks for
+        # things that stay put.
         sub_type = attrs.get("sub_type")
         log.info("motion detected", extra={"account_id": account_id, "device": device, "sub_type": sub_type})
         if capture is None or not account_id or not device or sub_type in NOT_CAMERA_MOTION:

@@ -6,7 +6,7 @@ _Last updated: December 24, 2026_
 
 The backend code is built, tested and merged to `main`. Staging is live in **us-east-2 (Ohio)**: a Ring account is linked, and pictures from the real camera are saved after motion.
 
-**Next step: Step 10**, turning on the walking-route page.
+**Next step: Step 11**, turning on obstruction detection.
 
 Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
 
@@ -26,7 +26,8 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 7 | Daily token refresh (EventBridge) | Daily rule that runs `clearpath-staging-refresh` | Done |
 | 8 | Ring portal + test | Paste the 4 URLs, connect from the Ring app, check `/healthz` | Done |
 | 9 | Image capture | S3 bucket `clearpath-staging-images-<AWS account id>` (public access blocked, objects expire after 7 days), inline policy `clearpath-staging-images` on the role, `CLEARPATH_IMAGES_BUCKET` on the worker, new code zip on the worker | Done |
-| 10 | Walking-route page | Limit the bucket's lifecycle rule to the prefix `images/`. New code zip on `clearpath-staging-api` and `clearpath-staging-worker`. `CLEARPATH_IMAGES_BUCKET` on `clearpath-staging-api`. Then remove and reconnect ClearPath in Ring once, to sign in | **Next** |
+| 10 | Walking-route page | Limit the bucket's lifecycle rule to the prefix `images/`. New code zip on `clearpath-staging-api` and `clearpath-staging-worker`. `CLEARPATH_IMAGES_BUCKET` on `clearpath-staging-api`. Then remove and reconnect ClearPath in Ring once, to sign in | Done |
+| 11 | Obstruction detection | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 25 MB, so the upload takes longer than before | **Next** |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -56,8 +57,9 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Delete all account data when the resident removes ClearPath in the Ring app | Built and tested |
 | `scripts/ring_images.py`: list devices, save the latest camera images | Built, not yet run on a real camera |
 | Image capture after motion, saved to S3 for 7 days | Working on the real camera |
-| Sign-in, approving a clear picture, marking the walking route | Built and tested with sample pictures, not yet on staging |
-| Obstruction detection, caregiver tasks | Not started |
+| Sign-in, approving a clear picture, marking the walking route | Working on the real camera |
+| Obstruction detection: compare new pictures with the approved ones, flag what stays put, show it on the route page | Built and tested, not yet on staging |
+| Caregiver tasks, notifications | Not started |
 
 ## Ring developer app
 
@@ -72,7 +74,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 - [x] Confirm the image download request format. Checked against Ring's Image Snapshots docs on Dec 23, 2026; it matches.
 - [ ] Confirm how cameras and sensors differ in the real device list.
 - [ ] Check whether Ring answers 406 to Lambda's IP addresses. If Ring support needs a fixed IP, that means a NAT gateway with an Elastic IP (about $35 a month).
-- [ ] Decide what "persistent" means once we see how often the camera captures images. Raise at Ring office hours (Dec 15, 2026, 2-3 PM ET).
+- [x] Decide what "persistent" means: the same spot looks the same in 3 pictures that span at least 10 minutes. Adjust once we see it on the real camera (`obstructions.py`).
 
 ## Log
 
@@ -80,6 +82,8 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-24 | Obstruction detection built. |
+| 2026-12-24 | Walking-route page on staging. First route saved on the real camera. |
 | 2026-12-24 | Walking-route page built: sign-in through Ring, approve a clear picture, mark the route. |
 | 2026-12-24 | Image capture turned on in staging. First pictures saved from the real camera. |
 | 2026-12-23 | Image capture after motion built. Worker logs now show event types. |

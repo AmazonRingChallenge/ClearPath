@@ -6,6 +6,7 @@
   GET  /api/picture     one saved picture
   GET  /api/reference   the approved picture for a camera's route
   PUT  /api/route       approve a picture and save the route drawn on it
+  POST /api/clear       approve another picture of the same route, taken in different light
 
 Pictures show the inside of a home. Every request here needs a session, and the
 account always comes from that session, never from the browser's input. Pictures
@@ -15,6 +16,7 @@ pass through this API, so there are no S3 links that would work for anyone else.
 import logging
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -25,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from .images import ImageStore
 from .sessions import Session, current_session, renew, sign_out
-from .store import Store, WalkingRoute
+from .store import RouteWatch, Store, WalkingRoute
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +39,9 @@ static_files = StaticFiles(directory=STATIC_DIR)
 TOP_BAND = 0.12
 MIN_CORNERS, MAX_CORNERS = 3, 20
 MIN_AREA = 0.005  # share of the picture
+MAX_ALSO_CLEAR = 4  # approved pictures besides the one the route was drawn on
+# One picture can fail to line up because someone is close to the camera.
+MOVED_AFTER = 2
 
 _CAMERA = re.compile(r"[A-Za-z0-9_.~%-]+(/[A-Za-z0-9_.~%-]+)?")
 
@@ -59,6 +64,13 @@ class RouteInput(BaseModel):
     # Corners as shares of the picture's width and height, so the size doesn't matter.
     points: list[Point] = Field(min_length=MIN_CORNERS, max_length=MAX_CORNERS)
     # The resident ticked "the route is clear in this picture".
+    approved: bool
+
+
+class ClearInput(BaseModel):
+    camera: str = Field(max_length=500)
+    taken_ms: int = Field(gt=0)
+    # The resident confirmed that nothing is in the way in this picture.
     approved: bool
 
 
@@ -85,6 +97,22 @@ def route_problem(points: list[Point]) -> str | None:
     if area < MIN_AREA:
         return "The route is too small. Move the corners apart so it covers the floor people walk on."
     return None
+
+
+def _status(route: WalkingRoute, watch: RouteWatch | None) -> dict | None:
+    """What the page shows about a route. None until a picture has been compared with it."""
+    if watch is None or watch.route_version != route.version:
+        return None
+    problem = watch.problem if watch.problem != "moved" or watch.problem_count >= MOVED_AFTER else None
+    flagged = [t for t in watch.things if t.flagged_ms]
+    return {
+        "checked_ms": watch.checked_ms or None,
+        "problem": problem,
+        "obstructions": [
+            {"box": t.box, "first_ms": t.first_ms, "seen_ms": t.seen_ms, "sightings": t.sightings} for t in flagged
+        ],
+        "watching": len(watch.things) - len(flagged),
+    }
 
 
 def _check_camera(camera: str) -> str:
@@ -114,6 +142,29 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         # Another website can't send this type without permission, which we never give.
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             raise HTTPException(415, "Send JSON.")
+
+    def find_route(account_id: str, camera: str) -> WalkingRoute | None:
+        return next((r for r in store.list_routes(account_id) if r.camera == camera), None)
+
+    def keep_reference(images: ImageStore, account_id: str, camera: str, taken_ms: int) -> None:
+        # The saved picture is deleted after a few days, so keep a copy of the approved one.
+        # When only the drawing changes, the copy is already there and the original may be gone.
+        if images.get_reference(account_id, camera, taken_ms) is None:
+            content = images.get_picture(account_id, camera, taken_ms)
+            if content is None:
+                raise HTTPException(404, "This picture is no longer available. Please choose another one.")
+            images.put_reference(account_id, camera, taken_ms, content)
+
+    def put_route(images: ImageStore, route: WalkingRoute) -> None:
+        old = store.put_route(route)
+        if store.get_linked(route.account_id) is None:
+            # The resident removed ClearPath while this was saving. Keep nothing.
+            store.delete_account(route.account_id)
+            images.delete_account(route.account_id)
+            raise HTTPException(401, "Please sign in again.")
+        if old:
+            for taken_ms in {old.taken_ms, *old.also_clear} - {route.taken_ms, *route.also_clear}:
+                images.delete_reference(route.account_id, route.camera, taken_ms)
 
     SignedIn = Annotated[Session, Depends(require_session)]
     Images = Annotated[ImageStore, Depends(require_images)]
@@ -147,7 +198,11 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
                 {
                     "id": camera,
                     "pictures": sorted(pictures.get(camera, []), reverse=True),
-                    "route": {"taken_ms": routes[camera].taken_ms, "points": routes[camera].points}
+                    "route": {
+                        "taken_ms": routes[camera].taken_ms,
+                        "points": routes[camera].points,
+                        "status": _status(routes[camera], store.get_watch(account_id, camera)),
+                    }
                     if camera in routes
                     else None,
                 }
@@ -177,23 +232,30 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         if problem := route_problem(points):
             raise HTTPException(422, problem)
 
-        # The saved picture is deleted after a few days, so keep a copy of the approved one.
-        # When only the drawing changes, the copy is already there and the original may be gone.
-        if images.get_reference(account_id, camera, body.taken_ms) is None:
-            content = images.get_picture(account_id, camera, body.taken_ms)
-            if content is None:
-                raise HTTPException(404, "This picture is no longer available. Please choose another one.")
-            images.put_reference(account_id, camera, body.taken_ms, content)
-        old = store.put_route(WalkingRoute(account_id, camera, body.taken_ms, points, int(time.time())))
-
-        if store.get_linked(account_id) is None:
-            # The resident removed ClearPath while this was saving. Keep nothing.
-            store.delete_account(account_id)
-            images.delete_account(account_id)
-            raise HTTPException(401, "Please sign in again.")
-        if old and old.taken_ms != body.taken_ms:
-            images.delete_reference(account_id, camera, old.taken_ms)
+        keep_reference(images, account_id, camera, body.taken_ms)
+        # The other approved pictures show the same view, so they stay while only the drawing changes.
+        current = find_route(account_id, camera)
+        also_clear = current.also_clear if current and current.taken_ms == body.taken_ms else []
+        put_route(images, WalkingRoute(account_id, camera, body.taken_ms, points, int(time.time()), also_clear))
         log.info("walking route saved", extra={"account_id": account_id, "camera": camera, "corners": len(points)})
-        return {"taken_ms": body.taken_ms, "points": points}
+        return {"taken_ms": body.taken_ms, "points": points, "status": None}
+
+    @router.post("/api/clear", dependencies=[Depends(require_json)])
+    def also_clear(session: SignedIn, images: Images, body: ClearInput) -> dict:
+        """The floor can look very different when a door opens or a lamp is on. The resident
+        shows ClearPath that it's still clear, and what it had found is forgotten."""
+        account_id, camera = session.account.account_id, _check_camera(body.camera)
+        if not body.approved:
+            raise HTTPException(422, "Please confirm that nothing is in the way in this picture.")
+        route = find_route(account_id, camera)
+        if route is None:
+            raise HTTPException(404, "Mark a walking route first.")
+        keep_reference(images, account_id, camera, body.taken_ms)
+        others = [ms for ms in route.also_clear if ms != body.taken_ms]
+        if body.taken_ms != route.taken_ms:
+            others = [*others, body.taken_ms][-MAX_ALSO_CLEAR:]
+        put_route(images, replace(route, also_clear=others, updated_at=int(time.time())))
+        log.info("another clear picture approved", extra={"account_id": account_id, "camera": camera})
+        return {"taken_ms": route.taken_ms, "points": route.points, "status": None}
 
     return router

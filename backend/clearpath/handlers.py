@@ -56,7 +56,13 @@ def _images() -> S3ImageStore | None:
 
 @lru_cache(maxsize=1)
 def _capture() -> ImageCapture:
-    return ImageCapture(_store(), _ring(), _images())
+    images = _images()
+    if images is None:
+        return ImageCapture(_store(), _ring(), None)
+    # Imported here because numpy is slow to load and only the worker needs it.
+    from .obstructions import ObstructionFinder
+
+    return ImageCapture(_store(), _ring(), images, finder=ObstructionFinder(_store(), images))
 
 
 @lru_cache(maxsize=1)

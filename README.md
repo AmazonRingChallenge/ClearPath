@@ -8,7 +8,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 
 | Path | What's inside |
 |---|---|
-| `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh, image capture, the walking-route page |
+| `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh, image capture, the walking-route page, obstruction detection |
 | `backend/tests/` | pytest suite (Ring is mocked; DynamoDB is mocked with moto) |
 | `infra/` | AWS CDK (Python): HTTP API, Lambdas, DynamoDB, SQS, Secrets Manager, daily refresh |
 | `scripts/ring_images.py` | Lists devices and saves the latest image from each camera |
@@ -18,7 +18,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 
 ```
 Ring ──HTTPS──> API Gateway (HTTP API) ──> Api Lambda (FastAPI)
-                                             ├─ DynamoDB: tokens, sign-ins, walking routes, webhook de-dupe, refresh locks
+                                             ├─ DynamoDB: tokens, sign-ins, walking routes, what is new on them, webhook de-dupe, refresh locks
                                              ├─ S3 (read pictures, keep approved ones)
                                              └─ SQS events ──> Worker Lambda ──> S3 (camera images, 7 days)
 EventBridge (daily) ──> Refresh Lambda (keeps refresh tokens from expiring)
@@ -67,6 +67,24 @@ There is no password. Finishing account linking proves which Ring account the re
 - The approved picture is copied to `reference/<account>/<camera>/<time taken in ms>.jpg`, which the 7-day rule must not cover. If the bucket's rule would delete it, the Api Lambda logs an error saying so.
 - The route is stored as a polygon of 3 to 20 corners. Each corner is a share (0 to 1) of the picture's width and height. The top 12% is off limits because Ring's watermark covers its corners.
 - Each camera has one route. Saving again replaces the route and deletes the picture it used if that changed.
+- The resident can approve up to 4 more clear pictures of the same route (`POST /api/clear`), for light that makes the floor look different: a door open, a lamp on, night vision. This also dismisses a false alarm.
+
+### Obstruction detection
+
+After a picture is saved, the worker compares it with the approved ones and remembers what is new on the route. It all runs in the worker with numpy and Pillow: no picture goes to another service, nothing is learned from pictures, and nothing looks for people or faces.
+
+**One picture** (`detection.py`). The two pictures are lined up, in case the camera was nudged. Then it looks for hard edges, in brightness or colour, that no approved picture has. Groups of them count if they are at least 12% as wide as the route at that spot. They don't count if the floor's own pattern and colour still show through, which means a shadow or a patch of light. A picture that is too dark, in night vision without an approved night picture, or from a different view isn't compared, and changes nothing.
+
+**Over time** (`obstructions.py`). Pictures only arrive with motion, seconds or hours apart, and often with a person in them. Something becomes a *possible obstruction* when the same spot looks the same in 3 pictures at least a minute apart that span at least 10 minutes. Someone passing by looks different each time. It goes away when the spot looks like an approved picture again. If someone is in front of it, nothing changes.
+
+The findings are kept per route in DynamoDB (`WATCH#<camera>`): the spots and times, no pictures. They start again when the route or its approved pictures change. `/routes` shows them. `route checked`, `possible obstruction found` and `possible obstruction gone` appear in the worker's logs.
+
+Limits to know about:
+
+- Things nearly the same colour as the floor, or in strong glare, can be missed.
+- A big change in light can look like something new until a clear picture in that light is approved.
+- In a quiet hallway it can take hours to get 3 pictures.
+- It says that something is there, not what it is.
 
 ## Local development
 
@@ -133,5 +151,5 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
 - **Signing in on a second device means linking again.** Ring allows one link per account, so the resident has to remove ClearPath, which deletes their route, and connect again. Add another way to sign in, such as an emailed link, before launch.
-- **Not built yet:** obstruction detection, caregivers, and in-app account deletion.
+- **Not built yet:** naming the object, caregivers, notifications, and in-app account deletion.
 - **Custom domain**: staging uses the `execute-api` URL. Add a domain before certification so the URLs don't change between stacks.

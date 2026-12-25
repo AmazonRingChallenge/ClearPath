@@ -7,6 +7,7 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / REFRESH_LOCK   short lease so only one refresh runs at a time
   ACCOUNT#<ring_account_id> / SESSION#<hash>     a browser the resident is signed in on (TTL)
   ACCOUNT#<ring_account_id> / ROUTE#<camera>     the walking route drawn for a camera
+  ACCOUNT#<ring_account_id> / WATCH#<camera>     what is new on that route, and for how long
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
@@ -16,11 +17,12 @@ Only the data needed is stored: no email, no name. Images are kept in S3 (images
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Protocol
 
 PENDING_TTL_SECONDS = 15 * 60
@@ -44,6 +46,41 @@ class WalkingRoute:
     taken_ms: int  # the approved reference image
     points: list[tuple[float, float]]  # polygon corners, as shares of the image's width and height
     updated_at: int  # epoch seconds
+    also_clear: list[int] = field(default_factory=list)  # more approved pictures, for other light
+
+    @property
+    def version(self) -> str:
+        """Changes whenever the route or an approved picture does, so older findings no longer apply."""
+        parts = json.dumps([self.updated_at, self.taken_ms, self.points, self.also_clear])
+        return hashlib.sha256(parts.encode()).hexdigest()[:16]
+
+
+@dataclass
+class WatchedThing:
+    """Something that isn't in the approved pictures (see obstructions.py)."""
+
+    mask: str  # the spot it covers, packed
+    first_ms: int
+    seen_ms: int  # the newest picture that shows it
+    counted_ms: int  # the newest one that counted as a sighting
+    shift: tuple[int, int]
+    box: list[float]  # left, top, right, bottom in that picture, as shares of its width and height
+    sightings: int = 1
+    covered: int = 0  # pictures in a row where something was in front of it
+    flagged_ms: int = 0  # when it became a possible obstruction; 0 if it isn't one
+
+
+@dataclass
+class RouteWatch:
+    account_id: str
+    camera: str
+    route_version: str
+    last_ms: int  # the newest picture looked at
+    checked_ms: int = 0  # the newest one that could be compared
+    problem: str | None = None  # why the newest one couldn't be: moved, night, dark
+    problem_count: int = 0
+    things: list[WatchedThing] = field(default_factory=list)
+    version: int = 0  # for conditional writes
 
 
 class Store(Protocol):
@@ -62,6 +99,8 @@ class Store(Protocol):
     def delete_session(self, account_id: str, token_hash: str) -> None: ...
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None: ...  # returns the one it replaced
     def list_routes(self, account_id: str) -> list[WalkingRoute]: ...
+    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None: ...
+    def put_watch(self, watch: RouteWatch, expected_version: int) -> bool: ...  # 0 means none exists yet
     def delete_account(self, account_id: str) -> None: ...
 
 
@@ -77,6 +116,7 @@ class MemoryStore:
         self.webhooks: set[str] = set()
         self.sessions: dict[tuple[str, str], float] = {}
         self.routes: dict[tuple[str, str], WalkingRoute] = {}
+        self.watches: dict[tuple[str, str], RouteWatch] = {}
 
     def put_pending(self, record: TokenRecord) -> None:
         with self._lock:
@@ -158,6 +198,18 @@ class MemoryStore:
         with self._lock:
             return [r for (owner, _), r in self.routes.items() if owner == account_id]
 
+    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None:
+        with self._lock:
+            return self.watches.get((account_id, camera))
+
+    def put_watch(self, watch: RouteWatch, expected_version: int) -> bool:
+        with self._lock:
+            current = self.watches.get((watch.account_id, watch.camera))
+            if (current.version if current else 0) != expected_version:
+                return False
+            self.watches[watch.account_id, watch.camera] = watch
+            return True
+
     def delete_account(self, account_id: str) -> None:
         with self._lock:
             self.pending.pop(account_id, None)
@@ -165,6 +217,7 @@ class MemoryStore:
             self.locks.pop(account_id, None)
             self.sessions = {k: v for k, v in self.sessions.items() if k[0] != account_id}
             self.routes = {k: v for k, v in self.routes.items() if k[0] != account_id}
+            self.watches = {k: v for k, v in self.watches.items() if k[0] != account_id}
 
 
 # ── DynamoDB store ─────────────────────────────────────────────────────────
@@ -331,6 +384,7 @@ class DynamoStore:
             taken_ms=int(item["taken_ms"]),
             points=[(x, y) for x, y in json.loads(item["points"])],
             updated_at=int(item["updated_at"]),
+            also_clear=[int(ms) for ms in item.get("also_clear", [])],
         )
 
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None:
@@ -346,6 +400,32 @@ class DynamoStore:
         # A home has a handful of cameras, far below the 1 MB that one query returns.
         page = self.table.query(KeyConditionExpression=condition, ConsistentRead=True)
         return [self._to_route(i) for i in page["Items"]]
+
+    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None:
+        key = {"PK": _pk(account_id), "SK": f"WATCH#{camera}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        if not item:
+            return None
+        data = json.loads(item["data"])
+        things = [WatchedThing(**{**t, "shift": tuple(t["shift"])}) for t in data.pop("things")]
+        return RouteWatch(**data, things=things)
+
+    def put_watch(self, watch: RouteWatch, expected_version: int) -> bool:
+        # One JSON field, like a route's points. Only the version is needed on its own.
+        item = {
+            "PK": _pk(watch.account_id),
+            "SK": f"WATCH#{watch.camera}",
+            "version": watch.version,
+            "data": json.dumps(asdict(watch)),
+        }
+        unchanged = self._Attr("version").eq(expected_version) if expected_version else self._Attr("PK").not_exists()
+        try:
+            self.table.put_item(Item=item, ConditionExpression=unchanged)
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
 
     def delete_account(self, account_id: str) -> None:
         """Delete every item stored for this Ring account."""

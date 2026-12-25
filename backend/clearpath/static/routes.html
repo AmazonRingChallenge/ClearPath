@@ -62,9 +62,26 @@
     </div>
   </section>
 
+  <section id="clear" hidden>
+    <h1 tabindex="-1">Is the route clear here?</h1>
+    <p>The floor can look different when a door opens, a lamp is on or it's night. If nothing is in the way
+    in this picture, ClearPath will also treat it as what clear looks like, and start watching the route afresh.</p>
+    <div class="stage">
+      <img id="clear-image" alt="Picture from your camera with the walking route marked in blue">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polygon id="clear-shape"/></svg>
+    </div>
+    <label class="check"><input type="checkbox" id="clear-approve">
+      <span>The route is clear in this picture, and nobody is in it.</span></label>
+    <div class="actions">
+      <button id="clear-save" disabled>Use as a clear picture</button>
+      <button id="clear-cancel" class="secondary">Cancel</button>
+    </div>
+  </section>
+
   <section id="saved" hidden>
     <h1 tabindex="-1">Your walking route</h1>
     <div id="routes"></div>
+    <div class="actions"><button id="check-again" class="secondary">Check for updates</button></div>
     <p class="hint">If the camera moves, choose a new picture and mark the route again.</p>
   </section>
 </main>

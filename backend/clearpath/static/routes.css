@@ -47,6 +47,14 @@ details { margin-top: 1rem; max-width: 42rem; }
 .stage img { display: block; width: 100%; height: auto; min-height: 8rem; -webkit-touch-callout: none; }
 .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .stage polygon { fill: rgb(31 111 235 / .35); stroke: #fff; stroke-width: 3; vector-effect: non-scaling-stroke; }
+.stage .box {
+  position: absolute; border: 4px solid #ffd33d; border-radius: .25rem; pointer-events: none;
+  box-shadow: 0 0 0 2px rgb(0 0 0 / .7), inset 0 0 0 2px rgb(0 0 0 / .7);
+}
+.status { padding: .75rem 1rem; margin: .5rem 0 1rem; border-left: 4px solid var(--line); background: #f6f8fa; }
+.status.found { border-color: #9a6700; background: #fff8c5; }
+.status p { margin: 0; }
+.status p + p { margin-top: .5rem; }
 .band {
   position: absolute; inset: 0 0 auto; pointer-events: none; display: flex; align-items: center; justify-content: center;
   background: rgb(27 31 36 / .55); color: #fff; font-size: .875rem; line-height: 1.2;
