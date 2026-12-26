@@ -1,12 +1,14 @@
 # ClearPath progress log
 
-_Last updated: December 24, 2026_
+_Last updated: December 26, 2026_
 
 ## Where things stand
 
 The backend code is built, tested and merged to `main`. Staging is live in **us-east-2 (Ohio)**: a Ring account is linked, and pictures from the real camera are saved after motion.
 
-**Next step: Step 11**, turning on obstruction detection.
+Obstruction detection is on: on December 25 it noticed the bed sitting in the walking route.
+
+**Next step: Step 12**, the new look with the home and history pages.
 
 Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
 
@@ -27,7 +29,8 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 8 | Ring portal + test | Paste the 4 URLs, connect from the Ring app, check `/healthz` | Done |
 | 9 | Image capture | S3 bucket `clearpath-staging-images-<AWS account id>` (public access blocked, objects expire after 7 days), inline policy `clearpath-staging-images` on the role, `CLEARPATH_IMAGES_BUCKET` on the worker, new code zip on the worker | Done |
 | 10 | Walking-route page | Limit the bucket's lifecycle rule to the prefix `images/`. New code zip on `clearpath-staging-api` and `clearpath-staging-worker`. `CLEARPATH_IMAGES_BUCKET` on `clearpath-staging-api`. Then remove and reconnect ClearPath in Ring once, to sign in | Done |
-| 11 | Obstruction detection | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 25 MB, so the upload takes longer than before | **Next** |
+| 11 | Obstruction detection | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 25 MB, so the upload takes longer than before | Done |
+| 12 | New look, home and history | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. History starts from this upload | **Next** |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -58,7 +61,8 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | `scripts/ring_images.py`: list devices, save the latest camera images | Built, not yet run on a real camera |
 | Image capture after motion, saved to S3 for 7 days | Working on the real camera |
 | Sign-in, approving a clear picture, marking the walking route | Working on the real camera |
-| Obstruction detection: compare new pictures with the approved ones, flag what stays put, show it on the route page | Built and tested, not yet on staging |
+| Obstruction detection: compare new pictures with the approved ones, flag what stays put, show it on the route page | Working on the real camera |
+| New look, home page, 30-day history, safer wording for "nothing is in the way" | Built and tested, not yet on staging |
 | Caregiver tasks, notifications | Not started |
 
 ## Ring developer app
@@ -82,6 +86,8 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-26 | New look, home page and history built. |
+| 2026-12-25 | Obstruction detection on staging. It flagged the bed when it sat in the route. |
 | 2026-12-24 | Obstruction detection built. |
 | 2026-12-24 | Walking-route page on staging. First route saved on the real camera. |
 | 2026-12-24 | Walking-route page built: sign-in through Ring, approve a clear picture, mark the route. |
