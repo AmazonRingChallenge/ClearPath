@@ -7,6 +7,7 @@ Routes that the Ring Developer Portal points at:
   POST /oauth/token      Token Exchange URL (Ring posts the one-time authorization code)
   POST /webhooks/ring    Webhook URL (signed events)
 The page for choosing a picture and drawing the walking route is in walking_routes.py.
+The pages for deleting the account are in account.py.
 GET on /oauth/token and /webhooks/ring answers the portal's reachability probe.
 """
 
@@ -23,6 +24,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from .account import create_account_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
 from .events import EventQueue
@@ -86,6 +88,7 @@ def create_app(deps: Deps) -> FastAPI:
     app = FastAPI(title="ClearPath", docs_url=None, redoc_url=None, openapi_url=None)
     signing_key = deps.creds.hmac_signing_key
     app.include_router(create_router(deps.store, deps.images))
+    app.include_router(create_account_router(deps.store, deps.images, deps.queue, deps.ring))
     app.mount("/static", static_files)
 
     @app.get("/", response_class=HTMLResponse)
@@ -147,7 +150,7 @@ def create_app(deps: Deps) -> FastAPI:
  <li>tell the people you choose when something may be blocking a route.</li>
 </ul>
 <p>ClearPath does not recognise faces, identify people or sell your data. You can disconnect
-at any time in the Ring app, and ClearPath then deletes your data.</p>
+at any time in the Ring app, or delete your account in ClearPath. Either way, your data is deleted.</p>
 <form method="post" action="/ring/link">
  <input type="hidden" name="nonce" value="{html.escape(nonce)}">
  <input type="hidden" name="time" value="{html.escape(time)}">

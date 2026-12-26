@@ -81,4 +81,8 @@ def renew(store: Store, response: Response, session: Session) -> None:
 def sign_out(store: Store, response: Response, session: Session | None) -> None:
     if session:
         store.delete_session(session.account.account_id, session.token_hash)
+    clear_cookie(response)
+
+
+def clear_cookie(response: Response) -> None:
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")

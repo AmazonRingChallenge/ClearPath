@@ -1,0 +1,98 @@
+"""Deleting the account from inside ClearPath, which Ring requires.
+
+  GET  /account/delete    what will be deleted, and a box to tick
+  POST /account/delete    delete it all now (deletion.py)
+  GET  /account/deleted   the confirmation, found by the reference it was given
+
+Only the resident can do this. The account comes from their sign-in, never from the request.
+The cookie is SameSite=Lax, so another website can't send the form for them.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import re
+import time
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Form, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from .deletion import delete_on_request
+from .events import EventQueue
+from .images import ImageStore
+from .ring_client import RingClient
+from .sessions import clear_cookie, current_session
+from .store import Store
+from .walking_routes import PAGE_HEADERS, STATIC_DIR
+
+log = logging.getLogger(__name__)
+
+# Where Ring says to send people who want to remove an app.
+RING_APPS_URL = "https://account.ring.com/account/integrations"
+_REFERENCE = re.compile(r"CP-[0-9A-F]{12}")
+
+
+def _when(epoch: int) -> str:
+    moment = datetime.fromtimestamp(epoch, timezone.utc)
+    return f"{moment:%B} {moment.day}, {moment.year} at {moment:%H:%M} UTC"
+
+
+def create_account_router(store: Store, images: ImageStore | None, queue: EventQueue, ring: RingClient) -> APIRouter:
+    router = APIRouter()
+    pages = {
+        name: (STATIC_DIR / f"{name}.html").read_text(encoding="utf-8")
+        for name in ("account-delete", "account-deleted", "signed-out")
+    }
+
+    def show(name: str, status: int = 200, **values: str) -> HTMLResponse:
+        text = pages[name]
+        for key, value in values.items():
+            text = text.replace(f"{{{{{key}}}}}", value)
+        return HTMLResponse(text, status_code=status, headers=PAGE_HEADERS)
+
+    def ask(account: str, status: int = 200, problem: str = "") -> HTMLResponse:
+        message = f'<p id="message" role="alert">{html.escape(problem)}</p>' if problem else ""
+        return show("account-delete", status, account=html.escape(account), message=message)
+
+    @router.get("/account/delete", response_class=HTMLResponse)
+    def delete_page(request: Request) -> HTMLResponse:
+        session = current_session(store, request)
+        return ask(session.account.account_identifier) if session else show("signed-out", 401)
+
+    @router.post("/account/delete")
+    def delete_account(request: Request, confirm: str = Form(default="")) -> Response:
+        session = current_session(store, request)
+        if session is None:
+            return show("signed-out", 401)
+        account = session.account
+        if confirm != "yes":
+            return ask(account.account_identifier, 400, "Nothing was deleted. Tick the box first, then press Delete.")
+        try:
+            reference = delete_on_request(store, images, queue, ring, account.account_id)
+        except Exception:
+            log.exception("deletion could not start")
+            return ask(
+                account.account_identifier, 503, "Something went wrong and nothing was deleted. Please try again."
+            )
+        response = RedirectResponse(f"/account/deleted?reference={reference}", status_code=303)
+        clear_cookie(response)
+        return response
+
+    @router.get("/account/deleted", response_class=HTMLResponse)
+    def deleted_page(reference: str = "") -> HTMLResponse:
+        entry = store.get_deletion(reference) if _REFERENCE.fullmatch(reference) else None
+        if entry is None:
+            return show("signed-out", 404)
+        if entry.completed_at:
+            title = "Your account is deleted"
+            detail = f"Everything was deleted on {_when(entry.completed_at)}."
+        else:
+            title = "Your account is being deleted"
+            detail = "This is taking longer than usual. It will finish by itself. Reload this page in a few minutes to check."
+            if time.time() - entry.requested_at > 60 * 60:
+                log.error("a deletion has not finished after an hour", extra={"reference": reference})
+        return show("account-deleted", title=title, detail=detail, reference=reference, ring_url=RING_APPS_URL)
+
+    return router

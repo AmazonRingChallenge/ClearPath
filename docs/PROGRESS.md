@@ -55,6 +55,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Webhook receiver: signature check, duplicate skip, queue hand-off under 5 s | Built and tested |
 | Rotating refresh tokens with a per-account lock, plus a daily refresh job | Built and tested |
 | Delete all account data when the resident removes ClearPath in the Ring app | Built and tested |
+| Delete the account inside ClearPath, with confirmation and an audit log (Ring requires this) | Built and tested, not yet on staging |
 | `scripts/ring_images.py`: list devices, save the latest camera images | Built, not yet run on a real camera |
 | Image capture after motion, saved to S3 for 7 days | Working on the real camera |
 | Sign-in, approving a clear picture, marking the walking route | Working on the real camera |
@@ -82,6 +83,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-26 | Account deletion inside ClearPath built. |
 | 2026-12-24 | Obstruction detection built. |
 | 2026-12-24 | Walking-route page on staging. First route saved on the real camera. |
 | 2026-12-24 | Walking-route page built: sign-in through Ring, approve a clear picture, mark the route. |
