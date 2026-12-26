@@ -14,6 +14,7 @@ from functools import lru_cache
 
 from .capture import ImageCapture, ImageNotReady
 from .config import load_ring_credentials, load_settings
+from .emails import EmailSender, make_email_sender
 from .events import SqsEventQueue
 from .images import S3ImageStore
 from .logs import setup_logging
@@ -55,6 +56,11 @@ def _images() -> S3ImageStore | None:
 
 
 @lru_cache(maxsize=1)
+def _emails() -> EmailSender | None:
+    return make_email_sender(load_settings())
+
+
+@lru_cache(maxsize=1)
 def _capture() -> ImageCapture:
     images = _images()
     if images is None:
@@ -80,6 +86,8 @@ def _api():
         ring=_ring(),
         creds=load_ring_credentials(),
         images=_images(),
+        emails=_emails(),
+        base_url=settings.base_url,
     )
     return Mangum(create_app(deps), lifespan="off")
 

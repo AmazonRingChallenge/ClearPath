@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
+from .emails import EmailSender
 from .events import EventQueue
 from .images import ImageStore
 from .ring_client import RingAuth, RingClient, RingError
@@ -42,6 +43,8 @@ class Deps:
     ring: RingClient
     creds: RingCredentials
     images: ImageStore | None = None
+    emails: EmailSender | None = None  # None when email isn't set up
+    base_url: str | None = None  # for links in emails
 
 
 # ── Pages ───────────────────────────────────────────────────────────────────
