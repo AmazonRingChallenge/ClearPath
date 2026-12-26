@@ -31,6 +31,7 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 10 | Walking-route page | Limit the bucket's lifecycle rule to the prefix `images/`. New code zip on `clearpath-staging-api` and `clearpath-staging-worker`. `CLEARPATH_IMAGES_BUCKET` on `clearpath-staging-api`. Then remove and reconnect ClearPath in Ring once, to sign in | Done |
 | 11 | Obstruction detection | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 25 MB, so the upload takes longer than before | Done |
 | 12 | New look, home and history | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. History starts from this upload | **Next** |
+| 13 | Email alerts | In SES (us-east-2), verify the address to send from and, in the sandbox, each address to send to. Inline policy `clearpath-staging-email` on the role: `ses:SendEmail`. New code zip, `CLEARPATH_EMAIL_FROM` and `CLEARPATH_BASE_URL` on `clearpath-staging-api` and `clearpath-staging-worker`. Then open `/alerts` | Not started |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -63,7 +64,8 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Sign-in, approving a clear picture, marking the walking route | Working on the real camera |
 | Obstruction detection: compare new pictures with the approved ones, flag what stays put, show it on the route page | Working on the real camera |
 | New look, home page, 30-day history, safer wording for "nothing is in the way" | Built and tested, not yet on staging |
-| Caregiver tasks, notifications | Not started |
+| Email alerts with a daily or weekly limit, sign-in with an emailed code | Built and tested, not yet on staging |
+| Caregiver tasks | Not started |
 
 ## Ring developer app
 
@@ -78,6 +80,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 - [x] Confirm the image download request format. Checked against Ring's Image Snapshots docs on Dec 23, 2026; it matches.
 - [ ] Confirm how cameras and sensors differ in the real device list.
 - [ ] Check whether Ring answers 406 to Lambda's IP addresses. If Ring support needs a fixed IP, that means a NAT gateway with an Elastic IP (about $35 a month).
+- [ ] Before launch, for email: a domain to send from, SES production access (AWS first answers within 96 hours), and a line in the privacy policy about the stored address and Amazon SES.
 - [x] Decide what "persistent" means: the same spot looks the same in 3 pictures that span at least 10 minutes. Adjust once we see it on the real camera (`obstructions.py`).
 
 ## Log
@@ -86,6 +89,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-26 | Email alerts built. |
 | 2026-12-26 | New look, home page and history built. |
 | 2026-12-25 | Obstruction detection on staging. It flagged the bed when it sat in the route. |
 | 2026-12-24 | Obstruction detection built. |

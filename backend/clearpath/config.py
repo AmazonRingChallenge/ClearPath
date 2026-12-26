@@ -27,6 +27,8 @@ class Settings:
     events_queue_url: str | None
     secret_arn: str | None
     images_bucket: str | None = None
+    email_from: str | None = None  # an address verified in SES
+    base_url: str | None = None  # where people open ClearPath, for links in emails
     app_name: str = "ClearPath"
     app_version: str = "0.1.0"
 
@@ -42,6 +44,8 @@ def load_settings() -> Settings:
         events_queue_url=os.environ.get("CLEARPATH_EVENTS_QUEUE_URL"),
         secret_arn=os.environ.get("RING_SECRET_ARN"),
         images_bucket=os.environ.get("CLEARPATH_IMAGES_BUCKET"),
+        email_from=os.environ.get("CLEARPATH_EMAIL_FROM"),
+        base_url=(os.environ.get("CLEARPATH_BASE_URL") or "").rstrip("/") or None,
     )
 
 

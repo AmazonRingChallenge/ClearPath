@@ -20,6 +20,7 @@ from .store import Store
 from .tokens import get_valid_auth
 
 if TYPE_CHECKING:
+    from .alerts import ObstructionAlerts
     from .obstructions import ObstructionFinder
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,7 @@ class ImageCapture:
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.time,
         finder: ObstructionFinder | None = None,
+        alerts: ObstructionAlerts | None = None,
     ) -> None:
         self.store = store
         self.ring = ring
@@ -67,6 +69,7 @@ class ImageCapture:
         self.sleep = sleep
         self.now = now
         self.finder = finder
+        self.alerts = alerts
 
     def after_motion(
         self,
@@ -125,7 +128,9 @@ class ImageCapture:
         log.info("image captured", extra={**details, "key": key})
         if self.finder:
             try:
-                self.finder.check(account_id, camera_id(device_id, component_id), taken_ms, image.content)
+                watch = self.finder.check(account_id, camera_id(device_id, component_id), taken_ms, image.content)
+                if watch and self.alerts:
+                    self.alerts.after_check(watch)
             except Exception:
                 # The picture is saved. Raising would only make the queue fetch it again.
                 log.exception("route check failed", extra=ids)

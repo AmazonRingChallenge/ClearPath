@@ -24,8 +24,10 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import home, walking_routes
+from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
+from .emails import EmailSender
 from .events import EventQueue
 from .images import ImageStore
 from .pages import NAV, icon, render, static_files
@@ -43,6 +45,8 @@ class Deps:
     ring: RingClient
     creds: RingCredentials
     images: ImageStore | None = None
+    emails: EmailSender | None = None  # None when email isn't set up
+    base_url: str | None = None  # for links in emails
 
 
 # ── Pages ───────────────────────────────────────────────────────────────────
@@ -64,6 +68,7 @@ def create_app(deps: Deps) -> FastAPI:
     signing_key = deps.creds.hmac_signing_key
     app.include_router(home.create_router(deps.store))
     app.include_router(walking_routes.create_router(deps.store, deps.images))
+    app.include_router(create_alert_router(deps.store, deps.emails, deps.base_url))
     app.mount("/static", static_files)
 
     @app.get("/healthz")
