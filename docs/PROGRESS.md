@@ -86,7 +86,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
-| 2026-12-26 | New look, home page and history built. |
+| 2026-12-26 | New look, home page and history built, then changed to a dark smart-home style with hover and press effects. |
 | 2026-12-25 | Obstruction detection on staging. It flagged the bed when it sat in the route. |
 | 2026-12-24 | Obstruction detection built. |
 | 2026-12-24 | Walking-route page on staging. First route saved on the real camera. |
