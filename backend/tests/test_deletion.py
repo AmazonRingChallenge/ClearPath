@@ -79,7 +79,7 @@ class World:
         self.store.put_route(WalkingRoute(account, "cam", 1000, [(0.5, 0.5)], 1))
         self.store.put_watch(RouteWatch(account, "cam", "v", 1, version=1), expected_version=0)
         # Kinds of item this code has never heard of, as other features add them.
-        for kind in ("ALERTS", "MEMBER#1", "TASK#1"):
+        for kind in ("ALERTS", "LOGIN#1", "MEMBER#1", "FSESSION#1", "TASK#1", "INVITES#1", "FINDING#1"):
             self.table.put_item(Item={"PK": f"ACCOUNT#{account}", "SK": kind, "email": "x@example.com"})
         self.ring_calls.clear()
         return browser
@@ -109,12 +109,12 @@ def delete(browser, confirm="yes"):
 def test_everything_goes_and_the_resident_sees_proof(world):
     jane, bob = world.resident(JANE), world.resident(BOB)
     bobs = sorted(world.traces(BOB))
-    assert len(world.traces(JANE)) == 12
+    assert len(world.traces(JANE)) == 16
     page = jane.get("/account/delete")
     assert page.status_code == 200 and "j***e@example.com" in page.text
 
     done = delete(jane)
-    assert done.status_code == 200 and "Your account is deleted" in done.text and "{{" not in page.text + done.text
+    assert done.status_code == 200 and "Your account is deleted" in done.text and not re.search(r"{\w+}", page.text + done.text)
     assert world.traces(JANE) == []
     assert sorted(world.traces(BOB)) == bobs and bob.get("/account/delete").status_code == 200
 

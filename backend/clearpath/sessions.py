@@ -15,15 +15,16 @@ import base64
 import binascii
 import hashlib
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
 
 from .store import Store, TokenRecord
 
 # The __Host- prefix makes browsers insist on Secure, Path=/ and no Domain.
 COOKIE = "__Host-clearpath"
-# Counted from the last visit to the routes page.
+# Counted from the last visit to one of the main pages.
 SESSION_SECONDS = 90 * 24 * 60 * 60
 
 
@@ -71,6 +72,18 @@ def current_session(store: Store, request: Request) -> Session | None:
         return None
     account = store.get_linked(account_id)
     return Session(account, _hash(token), cookie) if account else None
+
+
+def session_required(store: Store) -> Callable[[Request], Session]:
+    """A FastAPI dependency for addresses under /api."""
+
+    def require_session(request: Request) -> Session:
+        session = current_session(store, request)
+        if session is None:
+            raise HTTPException(401, "Please sign in again.")
+        return session
+
+    return require_session
 
 
 def renew(store: Store, response: Response, session: Session) -> None:
