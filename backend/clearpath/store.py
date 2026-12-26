@@ -9,6 +9,7 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / ROUTE#<camera>     the walking route drawn for a camera
   ACCOUNT#<ring_account_id> / WATCH#<camera>     what is new on that route, and for how long
   ACCOUNT#<ring_account_id> / ALERTS             the address alerts go to, and how often
+  ACCOUNT#<ring_account_id> / FINDING#<id>       a possible obstruction, for the history page (TTL)
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
@@ -30,6 +31,8 @@ from typing import Protocol
 
 PENDING_TTL_SECONDS = 15 * 60
 WEBHOOK_TTL_SECONDS = 2 * 24 * 60 * 60
+# How long the history goes back. Counted from when a finding was last seen or ended.
+FINDING_DAYS = 30
 
 
 @dataclass
@@ -107,6 +110,26 @@ class AlertSettings:
     version: int = 0  # for conditional writes
 
 
+@dataclass
+class Finding:
+    """One possible obstruction, from being flagged until it's gone. Times and a spot, no picture."""
+
+    account_id: str
+    id: str  # starts with flagged_ms, so ids sort by time
+    camera: str
+    first_ms: int  # the first picture that showed it
+    flagged_ms: int
+    seen_ms: int  # the newest picture that shows it; the picture itself is deleted after 7 days
+    box: list[float]  # as in WatchedThing
+    ended_ms: int = 0  # 0 while it's still there
+    ended: str | None = None  # cleared: a picture showed the route clear. dismissed: the resident
+    # said nothing was there. restarted: the route or its approved pictures changed.
+
+    @property
+    def expires_at(self) -> int:
+        return (self.ended_ms or self.seen_ms) // 1000 + FINDING_DAYS * 24 * 60 * 60
+
+
 class Store(Protocol):
     def put_pending(self, record: TokenRecord) -> None: ...
     def list_pending(self) -> list[TokenRecord]: ...
@@ -127,6 +150,10 @@ class Store(Protocol):
     def put_watch(self, watch: RouteWatch, expected_version: int) -> bool: ...  # 0 means none exists yet
     def get_alerts(self, account_id: str) -> AlertSettings | None: ...
     def put_alerts(self, settings: AlertSettings) -> bool: ...  # False if someone else saved first
+    def put_finding(self, finding: Finding) -> None: ...  # new, or seen again; never reopens an ended one
+    def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool: ...  # False if it had
+    def get_finding(self, account_id: str, finding_id: str) -> Finding | None: ...
+    def list_findings(self, account_id: str) -> list[Finding]: ...  # newest first
     def delete_account(self, account_id: str) -> None: ...
 
 
@@ -144,6 +171,7 @@ class MemoryStore:
         self.routes: dict[tuple[str, str], WalkingRoute] = {}
         self.watches: dict[tuple[str, str], RouteWatch] = {}
         self.alerts: dict[str, AlertSettings] = {}
+        self.findings: dict[tuple[str, str], Finding] = {}
 
     def put_pending(self, record: TokenRecord) -> None:
         with self._lock:
@@ -249,6 +277,30 @@ class MemoryStore:
             self.alerts[settings.account_id] = replace(settings, version=settings.version + 1)
             return True
 
+    def put_finding(self, finding: Finding) -> None:
+        with self._lock:
+            current = self.findings.get((finding.account_id, finding.id))
+            if current is None or (not current.ended_ms and current.seen_ms <= finding.seen_ms):
+                self.findings[finding.account_id, finding.id] = finding
+
+    def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool:
+        with self._lock:
+            current = self.findings.get((account_id, finding_id))
+            if current is None or current.ended_ms:
+                return False
+            self.findings[account_id, finding_id] = replace(current, ended_ms=ended_ms, ended=ended)
+            return True
+
+    def get_finding(self, account_id: str, finding_id: str) -> Finding | None:
+        with self._lock:
+            found = self.findings.get((account_id, finding_id))
+        return found if found and found.expires_at > time.time() else None
+
+    def list_findings(self, account_id: str) -> list[Finding]:
+        with self._lock:
+            found = [f for (owner, _), f in self.findings.items() if owner == account_id and f.expires_at > time.time()]
+        return sorted(found, key=lambda f: f.id, reverse=True)
+
     def delete_account(self, account_id: str) -> None:
         with self._lock:
             self.pending.pop(account_id, None)
@@ -258,6 +310,7 @@ class MemoryStore:
             self.sessions = {k: v for k, v in self.sessions.items() if k[0] != account_id}
             self.routes = {k: v for k, v in self.routes.items() if k[0] != account_id}
             self.watches = {k: v for k, v in self.watches.items() if k[0] != account_id}
+            self.findings = {k: v for k, v in self.findings.items() if k[0] != account_id}
 
 
 # ── DynamoDB store ─────────────────────────────────────────────────────────
@@ -488,6 +541,66 @@ class DynamoStore:
             if self._conditional_failed(exc):
                 return False
             raise
+
+    def put_finding(self, finding: Finding) -> None:
+        item = {
+            "PK": _pk(finding.account_id),
+            "SK": f"FINDING#{finding.id}",
+            **asdict(finding),
+            "box": json.dumps(finding.box),
+            "ttl": finding.expires_at,
+        }
+        still_open = self._Attr("ended_ms").eq(0) & self._Attr("seen_ms").lte(finding.seen_ms)
+        try:
+            self.table.put_item(Item=item, ConditionExpression=self._Attr("PK").not_exists() | still_open)
+        except Exception as exc:
+            if not self._conditional_failed(exc):
+                raise
+
+    def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool:
+        try:
+            self.table.update_item(
+                Key={"PK": _pk(account_id), "SK": f"FINDING#{finding_id}"},
+                UpdateExpression="SET ended_ms = :ms, ended = :how, #ttl = :ttl",
+                ExpressionAttributeNames={"#ttl": "ttl"},
+                ExpressionAttributeValues={
+                    ":ms": ended_ms,
+                    ":how": ended,
+                    ":ttl": ended_ms // 1000 + FINDING_DAYS * 24 * 60 * 60,
+                },
+                # Also false for an item that isn't there, so this never brings back deleted data.
+                ConditionExpression=self._Attr("ended_ms").eq(0),
+            )
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    @staticmethod
+    def _to_finding(item: dict) -> Finding:
+        times = {name: int(item[name]) for name in ("first_ms", "flagged_ms", "seen_ms", "ended_ms")}
+        return Finding(
+            item["account_id"], item["id"], item["camera"], box=json.loads(item["box"]), ended=item["ended"], **times
+        )
+
+    def get_finding(self, account_id: str, finding_id: str) -> Finding | None:
+        key = {"PK": _pk(account_id), "SK": f"FINDING#{finding_id}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        found = self._to_finding(item) if item else None
+        return found if found and found.expires_at > time.time() else None  # TTL deletion is lazy
+
+    def list_findings(self, account_id: str) -> list[Finding]:
+        condition = self._Key("PK").eq(_pk(account_id)) & self._Key("SK").begins_with("FINDING#")
+        kwargs = {"KeyConditionExpression": condition, "ConsistentRead": True, "ScanIndexForward": False}
+        findings: list[Finding] = []
+        while True:
+            page = self.table.query(**kwargs)
+            findings.extend(self._to_finding(i) for i in page["Items"])
+            if "LastEvaluatedKey" not in page:
+                break
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        return [f for f in findings if f.expires_at > time.time()]
 
     def delete_account(self, account_id: str) -> None:
         """Delete every item stored for this Ring account."""

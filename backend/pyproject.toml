@@ -24,7 +24,7 @@ build-backend = "setuptools.build_meta"
 include = ["clearpath*"]
 
 [tool.setuptools.package-data]
-clearpath = ["static/*"]
+clearpath = ["static/*", "templates/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

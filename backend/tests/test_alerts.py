@@ -187,7 +187,7 @@ def test_the_link_asks_for_a_code_sent_to_the_confirmed_address(home):
     browser.post("/alerts/test")
     home.later()
     url, a = link_in(home.emails.sent[-1], "/alerts/open")
-    assert browser.get(url, follow_redirects=False).headers["location"] == "/routes"
+    assert browser.get(url, follow_redirects=False).headers["location"] == "/"
 
     phone = home.browser()
     count = len(home.emails.sent)
@@ -201,7 +201,7 @@ def test_the_link_asks_for_a_code_sent_to_the_confirmed_address(home):
     # A sign-in code can't confirm an address.
     assert browser.post("/alerts/code", data={"code": code}).status_code == 422
     res = phone.post("/alerts/open", data={"a": a, "code": code}, follow_redirects=False)
-    assert res.headers["location"] == "/routes"
+    assert res.headers["location"] == "/"
     assert phone.get("/alerts").status_code == 200
     assert "expired" in home.browser().post("/alerts/open", data={"a": a, "code": code}).text  # used
 

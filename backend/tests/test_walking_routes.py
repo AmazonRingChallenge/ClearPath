@@ -126,7 +126,7 @@ def test_choose_a_picture_and_save_a_route(home):
 
     assert save(jane, 2000).status_code == 200
     [camera] = jane.get("/api/cameras").json()["cameras"]
-    assert camera["route"] == {"taken_ms": 2000, "points": ROUTE, "status": None}
+    assert camera["route"] == {"taken_ms": 2000, "points": ROUTE, "also_clear": [], "status": None}
 
 
 def test_approved_picture_outlives_the_original_and_is_replaced(home):
@@ -335,7 +335,7 @@ def test_on_aws_through_the_lambda_handler(monkeypatch, caplog):
         route = {"camera": CAMERA, "taken_ms": 1000, "points": ROUTE, "approved": True}
         assert call("PUT", "/api/route", body=route)["statusCode"] == 200
         [camera] = json.loads(call("GET", "/api/cameras")["body"])["cameras"]
-        assert camera == {"id": CAMERA, "pictures": [1000], "route": {"taken_ms": 1000, "points": ROUTE, "status": None}}
+        assert camera == {"id": CAMERA, "pictures": [1000], "route": {"taken_ms": 1000, "points": ROUTE, "also_clear": [], "status": None}}
 
         # The worker's findings, and approving another picture.
         images.put(image_key("jane", CAMERA, 5000), JPEG)

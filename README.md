@@ -86,6 +86,23 @@ Limits to know about:
 - In a quiet hallway it can take hours to get 3 pictures.
 - It says that something is there, not what it is.
 
+### Email alerts
+
+When something becomes a possible obstruction, the worker emails the resident (`alerts.py`). Sending is in `emails.py`, through Amazon SES, and knows nothing about alerts, so other features can use it. Two variables turn it on, on both the Api and Worker Lambdas; without them the page says email isn't set up:
+
+- `CLEARPATH_EMAIL_FROM`: an address or domain verified in SES
+- `CLEARPATH_BASE_URL`: where people open ClearPath, for links
+
+How it behaves:
+
+- **Each thing is reported once**, and at most one alert a day or a week goes out, as the resident chooses. One a day is the most [Ring's design guide](https://developer.amazon.com/docs/ring/ux-design-guide.html) allows. Something found during the wait is reported afterwards if a new picture still shows it.
+- **No picture in the email.** It would outlive the 7-day deletion and account deletion. The button opens the home page instead.
+- **The address is confirmed with a code** typed into the signed-in browser, so a mistyped address gives a stranger nothing.
+- **Signing in on another device:** the button in an alert offers to email a code to the confirmed address (15 minutes, 5 tries). The link alone never shows a picture, because emails get forwarded.
+- **Unsubscribing** works without signing in, from the link in the email or the mail app's own button, with "once a week" offered too.
+
+In the SES sandbox, only addresses verified in the SES console can receive email, up to 200 a day. Sending to anyone else needs [production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html).
+
 ## Local development
 
 ```bash

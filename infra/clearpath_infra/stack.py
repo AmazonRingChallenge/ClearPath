@@ -16,6 +16,7 @@ from aws_cdk import aws_apigatewayv2_integrations as integrations
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
+from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_lambda_event_sources as sources
 from aws_cdk import aws_logs as logs
@@ -135,6 +136,23 @@ class ClearPathStack(Stack):
         for f in (api_fn, worker_fn):
             images.grant_read_write(f)
             f.add_environment("CLEARPATH_IMAGES_BUCKET", images.bucket_name)
+
+        # Email needs an address verified in SES and the site's public address. Neither can be worked out
+        # here: npx aws-cdk@2 deploy -c emailFrom=hello@example.com -c baseUrl=https://example.com
+        email_from, base_url = self.node.try_get_context("emailFrom"), self.node.try_get_context("baseUrl")
+        if email_from and base_url:
+            for f in (api_fn, worker_fn):
+                f.add_environment("CLEARPATH_EMAIL_FROM", email_from)
+                f.add_environment("CLEARPATH_BASE_URL", base_url)
+                f.add_to_role_policy(
+                    iam.PolicyStatement(
+                        actions=["ses:SendEmail"],
+                        # In the SES sandbox the recipient's identity is checked too, so allow any
+                        # identity in this account, but only when sending from our address.
+                        resources=[self.format_arn(service="ses", resource="identity", resource_name="*")],
+                        conditions={"StringEquals": {"ses:FromAddress": email_from}},
+                    )
+                )
 
         worker_fn.add_event_source(
             sources.SqsEventSource(events_queue, batch_size=10, report_batch_item_failures=True)

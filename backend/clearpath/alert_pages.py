@@ -8,7 +8,7 @@
   POST /alerts/remove        forget the address
 
 From links in emails, without a sign-in (alerts.py says what those links allow):
-  GET  /alerts/open          the obstruction page, by way of signing in if needed
+  GET  /alerts/open          the home page, by way of signing in if needed
   POST /alerts/open          send a sign-in code to the confirmed address, or check one
   GET  /alerts/unsubscribe   ask how often, or off
   POST /alerts/unsubscribe   save it; mail apps call this for their own Unsubscribe button
@@ -36,9 +36,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from .alerts import DAY_SECONDS, FREQUENCIES, email_link
 from .crypto import mask_email
 from .emails import EmailSender, clean_address, compose
+from .pages import NAV, render, signed_out
 from .sessions import Session, current_session, sign_in, split_token
 from .store import AlertSettings, Store
-from .walking_routes import PAGE_HEADERS, STATIC_DIR
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ def _hidden(name: str, value: str) -> str:
 
 def _code_field() -> str:
     return (
-        '<label class="field"><span>6-digit code</span><input name="code" required inputmode="numeric" '
+        '<label class="field">6-digit code<input type="text" name="code" required inputmode="numeric" '
         'autocomplete="one-time-code" pattern="[0-9 ]{6,9}" maxlength="9" title="The 6 digits from the email"></label>'
     )
 
@@ -83,7 +83,7 @@ def _code_field() -> str:
 def _frequency_fields(settings: AlertSettings) -> str:
     current = settings.every_days if settings.enabled else 0
     options = "".join(
-        f'<label class="check"><input type="radio" name="every_days" value="{days}"{" checked" if days == current else ""}>'
+        f'<label class="choice"><input type="radio" name="every_days" value="{days}"{" checked" if days == current else ""}>'
         f"<span>{html.escape(label)}</span></label>"
         for days, label in (*FREQUENCIES.items(), (0, "Off"))
     )
@@ -92,29 +92,15 @@ def _frequency_fields(settings: AlertSettings) -> str:
 
 def create_alert_router(store: Store, emails: EmailSender | None, base_url: str | None) -> APIRouter:
     router = APIRouter()
-    shell = (STATIC_DIR / "alerts.html").read_text(encoding="utf-8")
-    signed_out_html = (STATIC_DIR / "signed-out.html").read_text(encoding="utf-8")
 
     # ── Showing pages ───────────────────────────────────────────────────────
 
-    def show(title: str, body: str, *, status: int = 200, account: str = "", bad: str = "", good: str = "") -> HTMLResponse:
-        message = ""
-        if bad or good:
-            role, kind = ("alert", "bad") if bad else ("status", "good")
-            message = f'<p id="message" role="{role}" class="{kind}">{html.escape(bad or good)}</p>'
-        header = (
-            f'<form method="post" action="/sign-out"><span>{html.escape(account)}</span> '
-            '<button class="link">Sign out</button></form>'
-            if account
-            else ""
-        )
-        page = shell
-        for name, value in (("title", html.escape(title)), ("header", header), ("message", message), ("body", body)):
-            page = page.replace(f"<!--{name}-->", value, 1)
-        return HTMLResponse(page, status_code=status, headers=PAGE_HEADERS)
-
-    def signed_out() -> HTMLResponse:
-        return HTMLResponse(signed_out_html, status_code=401, headers=PAGE_HEADERS)
+    def show(title: str, body: str, *, status: int = 200, bad: str = "", good: str = "", nav: bool = False) -> HTMLResponse:
+        if bad:
+            body = f'<p class="note bad" role="alert">{html.escape(bad)}</p>\n{body}'
+        elif good:
+            body = f'<p class="note" role="status">{html.escape(good)}</p>\n{body}'
+        return render(title, body, active="settings" if nav else None, nav=NAV if nav else (), status=status)
 
     def settings_page(session: Session, *, status: int = 200, bad: str = "", good: str = "") -> HTMLResponse:
         settings = store.get_alerts(session.account.account_id)
@@ -126,9 +112,9 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
         body = intro
         waiting = settings and settings.code and settings.code_for == "address" and settings.code_until > time.time()
         if emails is None:
-            body += '<div class="status"><p>Email isn\'t set up for ClearPath yet, so alerts aren\'t available.</p></div>'
+            body += '<p class="note attention">Email isn\'t set up for ClearPath yet, so alerts aren\'t available.</p>'
         elif waiting:
-            body += f"""
+            body += f"""<section class="card">
 <form method="post" action="/alerts/code">
  <p>We sent a code to <strong>{html.escape(settings.code_email)}</strong>. It works for 15 minutes.</p>
  {_code_field()}
@@ -137,39 +123,38 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
 <details><summary>I didn't get it</summary>
  <p>Check your spam folder first, or send a new code. You can correct the address here too.</p>
  {address_form(settings.code_email, "Send a new code")}
-</details>"""
+</details></section>"""
         elif not settings or not settings.email:
-            body += f"""{address_form("", "Send me a code")}
-<p class="hint">We'll send a code to check that the address is yours. ClearPath uses it only for alerts and for signing you in.</p>"""
+            body += f"""<section class="card">{address_form("", "Send me a code")}
+<p class="hint">We'll send a code to check that the address is yours. ClearPath uses it only for alerts and for signing you in.</p></section>"""
         if settings and settings.email:
+            change_address = "" if waiting else f"""
+<details><summary>Use a different address</summary>{address_form("", "Send me a code")}</details>"""
             body += f"""
-<form method="post" action="/alerts/frequency">
+<section class="card"><form method="post" action="/alerts/frequency">
  <p>Alerts go to <strong>{html.escape(settings.email)}</strong>.</p>
  {_frequency_fields(settings)}
  <p class="hint">If more is found before the next email is due, you'll hear about it then, if it's still there.</p>
  <div class="actions"><button>Save</button></div>
-</form>
-<h2>Your address</h2>
+</form></section>
+<section class="card"><h2>Your address</h2>
 <div class="actions">
  <form method="post" action="/alerts/test"><button class="secondary">Send a test email</button></form>
  <form method="post" action="/alerts/remove"><button class="secondary">Delete my address</button></form>
-</div>"""
-            if not waiting:
-                body += f"""
-<details><summary>Use a different address</summary>{address_form("", "Send me a code")}</details>"""
-        return show("Email alerts", body, status=status, account=session.account.account_identifier, bad=bad, good=good)
+</div>{change_address}</section>"""
+        return show("Email alerts", body, status=status, bad=bad, good=good, nav=True)
 
     def address_form(value: str, label: str) -> str:
         return f"""<form method="post" action="/alerts/address">
- <label class="field"><span>Email address</span>
+ <label class="field">Email address
  <input type="email" name="email" value="{html.escape(value)}" required autocomplete="email" maxlength="254"></label>
  <div class="actions"><button>{label}</button></div></form>"""
 
     def bad_link() -> HTMLResponse:
         return show(
             "Link not working",
-            "<h1>This link doesn't work any more</h1><p>It may be from an address you've since removed. "
-            'You can still open <a href="/routes">your walking route</a> or <a href="/alerts">your alert settings</a>.</p>',
+            "<section class=\"card\"><h1>This link doesn't work any more</h1><p>It may be from an address you've since removed. "
+            'You can still open <a href="/">ClearPath</a> or <a href="/alerts">your alert settings</a>.</p></section>',
             status=404,
         )
 
@@ -360,20 +345,20 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
         to = html.escape(mask_email(settings.email))
         send = f'<form method="post" action="/alerts/open">{_hidden("a", a)}<div class="actions">'
         if sent:
-            body = f"""<h1>Check your email</h1>
+            body = f"""<section class="card"><h1>Check your email</h1>
 <form method="post" action="/alerts/open">{_hidden("a", a)}
  <p>We sent a code to {to}. It works for 15 minutes.</p>
  {_code_field()}
  <div class="actions"><button>Sign in</button></div>
 </form>
 <details><summary>I didn't get it</summary><p>Check your spam folder first.</p>
-{send}<button class="secondary">Send a new code</button></div></form></details>"""
+{send}<button class="secondary">Send a new code</button></div></form></details></section>"""
         else:
-            body = f"""<h1>Sign in to see the picture</h1>
+            body = f"""<section class="card"><h1>Sign in to see the picture</h1>
 <p>Your camera's pictures show the inside of your home, so ClearPath checks that it's you.
 We'll email a 6-digit code to {to}.</p>
 {send}<button>Email me a code</button></div></form>
-<p class="hint">You'll stay signed in on this device. On a shared device, sign out when you're done.</p>"""
+<p class="hint">You'll stay signed in on this device. On a shared device, sign out when you're done.</p></section>"""
         return show("Sign in", body, status=status, bad=bad)
 
     @router.get("/alerts/open")
@@ -383,7 +368,7 @@ We'll email a 6-digit code to {to}.</p>
             return bad_link()
         session = current_session(store, request)
         if session and session.account.account_id == settings.account_id:
-            return RedirectResponse("/routes", status_code=303)
+            return RedirectResponse("/", status_code=303)
         return sign_in_page(settings, a, sent=False)
 
     @router.post("/alerts/open")
@@ -398,7 +383,7 @@ We'll email a 6-digit code to {to}.</p>
             use_code(settings.account_id, "sign-in", code)
         except Problem as problem:
             return sign_in_page(settings, a, sent=bool(code), status=problem.status, bad=problem.text)
-        response = RedirectResponse("/routes", status_code=303)
+        response = RedirectResponse("/", status_code=303)
         sign_in(store, response, settings.account_id)
         log.info("signed in with an emailed code", extra={"account_id": settings.account_id})
         return response
@@ -410,12 +395,12 @@ We'll email a 6-digit code to {to}.</p>
             return bad_link()
         return show(
             "Change your alerts",
-            f"""<h1>Change your alerts</h1>
+            f"""<section class="card"><h1>Change your alerts</h1>
 <form method="post" action="/alerts/unsubscribe?a={html.escape(a)}">
  <p>How often should ClearPath email {html.escape(mask_email(settings.email))} about possible obstructions?</p>
  {_frequency_fields(settings)}
  <div class="actions"><button>Save</button></div>
-</form>""",
+</form></section>""",
         )
 
     @router.post("/alerts/unsubscribe", response_class=HTMLResponse)
@@ -435,6 +420,6 @@ We'll email a 6-digit code to {to}.</p>
                 "<h1>Alert emails are off</h1><p>ClearPath won't email you about possible obstructions. "
                 "It still checks your walking route, and you can look at any time.</p>"
             )
-        return show("Saved", f'{text}<p>You can change this at any time in <a href="/alerts">your alert settings</a>.</p>')
+        return show("Saved", f'<section class="card">{text}<p>You can change this at any time in <a href="/alerts">your alert settings</a>.</p></section>')
 
     return router

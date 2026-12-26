@@ -61,7 +61,7 @@ def obstruction_email(settings: AlertSettings, things: list[WatchedThing], base_
         [found, "ClearPath can't tell what it is. Have a look at the picture, with the spot marked, to see if it needs moving."],
         button=("See the picture", email_link(base_url, "/alerts/open", settings)),
         after_button=[
-            "If nothing is in the way, you can tell ClearPath on the same page.",
+            "If nothing is in the way, open Route in ClearPath to say so.",
             "The picture isn't in this email because it shows the inside of your home.",
         ],
         footer=[f"{FREQUENCIES[settings.every_days]}.", ("Get fewer of these emails, or none", stop)],

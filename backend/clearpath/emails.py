@@ -130,7 +130,8 @@ _HTML = """<!DOCTYPE html>
 <tr><td style="padding:20px 8px;font-size:15px;line-height:1.6;color:{muted}">{footer}</td></tr>
 </table></td></tr></table></body></html>"""
 
-_COLORS = {"background": "#f4f6f4", "ink": "#1b1f24", "muted": "#57606a", "accent": "#0b3d91"}
+# The palette of static/app.css.
+_COLORS = {"background": "#f3f8f5", "ink": "#22362f", "muted": "#52655d", "accent": "#1c6a57"}
 
 
 def compose(
