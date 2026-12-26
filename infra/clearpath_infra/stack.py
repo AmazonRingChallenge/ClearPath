@@ -56,7 +56,9 @@ class ClearPathStack(Stack):
             billing=dynamodb.Billing.on_demand(),
             time_to_live_attribute="ttl",
             point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
-                point_in_time_recovery_enabled=is_prod
+                point_in_time_recovery_enabled=is_prod,
+                # Deleted accounts stay in the backup until it rolls over, so keep it short.
+                recovery_period_in_days=7 if is_prod else None,
             ),
             encryption=dynamodb.TableEncryptionV2.aws_managed_key(),
             removal_policy=removal,

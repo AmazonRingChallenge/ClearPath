@@ -15,6 +15,10 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / INVITES#<day>      invitations emailed that day, to limit them (TTL)
   ACCOUNT#<ring_account_id> / FINDING#<id>       a possible obstruction, for the history page (TTL)
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
+  DELETION#<reference>      / AUDIT          proof that an account was deleted (2 year TTL)
+
+Everything about a person goes under ACCOUNT#<ring_account_id>: delete_account removes that
+whole partition. Anything stored elsewhere needs its own deletion there.
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
 can be matched against a nonce and linked accounts can be refreshed in bulk.
@@ -36,6 +40,7 @@ from typing import Protocol
 
 PENDING_TTL_SECONDS = 15 * 60
 WEBHOOK_TTL_SECONDS = 2 * 24 * 60 * 60
+DELETION_TTL_SECONDS = 2 * 365 * 24 * 60 * 60
 # How long the history goes back. Counted from when a finding was last seen or ended.
 FINDING_DAYS = 30
 
@@ -92,6 +97,17 @@ class RouteWatch:
     problem_count: int = 0
     things: list[WatchedThing] = field(default_factory=list)
     version: int = 0  # for conditional writes
+
+
+@dataclass(frozen=True)
+class Deletion:
+    """An audit entry for one deletion request (see deletion.py). Holds no account id."""
+
+    reference: str  # shown to the resident
+    account_hash: str
+    source: str  # "clearpath" (asked on our page) or "ring" (removed ClearPath in the Ring app)
+    requested_at: int  # epoch seconds
+    completed_at: int = 0  # 0 until everything is gone
 
 
 @dataclass
@@ -195,6 +211,7 @@ class Store(Protocol):
     def put_watch(self, watch: RouteWatch, expected_version: int) -> bool: ...  # 0 means none exists yet
     def get_alerts(self, account_id: str) -> AlertSettings | None: ...
     def put_alerts(self, settings: AlertSettings) -> bool: ...  # False if someone else saved first
+    def unlink(self, account_id: str) -> TokenRecord | None: ...  # deletes the tokens, returning the linked ones
     def put_finding(self, finding: Finding) -> None: ...  # new, or seen again; never reopens an ended one
     def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool: ...  # False if it had
     def get_finding(self, account_id: str, finding_id: str) -> Finding | None: ...
@@ -214,6 +231,8 @@ class Store(Protocol):
     def put_task(self, task: Task, expected_version: int) -> bool: ...  # 0 means none exists yet
     def count_invite_email(self, account_id: str, day: str) -> int: ...  # how many that day, with this one
     def delete_account(self, account_id: str) -> None: ...
+    def put_deletion(self, entry: Deletion) -> None: ...
+    def get_deletion(self, reference: str) -> Deletion | None: ...
 
 
 # ── In-memory store (tests and local runs) ─────────────────────────────────
@@ -234,6 +253,7 @@ class MemoryStore:
         self.family_sessions: dict[tuple[str, str], tuple[str, float]] = {}
         self.tasks: dict[tuple[str, str], Task] = {}
         self.invite_emails: dict[tuple[str, str], int] = {}
+        self.deletions: dict[str, Deletion] = {}
         self.findings: dict[tuple[str, str], Finding] = {}
 
     def put_pending(self, record: TokenRecord) -> None:
@@ -458,6 +478,19 @@ class MemoryStore:
             self.tasks = {k: v for k, v in self.tasks.items() if k[0] != account_id}
             self.invite_emails = {k: v for k, v in self.invite_emails.items() if k[0] != account_id}
             self.findings = {k: v for k, v in self.findings.items() if k[0] != account_id}
+
+    def unlink(self, account_id: str) -> TokenRecord | None:
+        with self._lock:
+            self.pending.pop(account_id, None)
+            return self.linked.pop(account_id, None)
+
+    def put_deletion(self, entry: Deletion) -> None:
+        with self._lock:
+            self.deletions[entry.reference] = entry
+
+    def get_deletion(self, reference: str) -> Deletion | None:
+        with self._lock:
+            return self.deletions.get(reference)
 
 
 # ── DynamoDB store ─────────────────────────────────────────────────────────
@@ -897,6 +930,7 @@ class DynamoStore:
     def delete_account(self, account_id: str) -> None:
         """Delete every item stored for this Ring account."""
         kwargs = {"KeyConditionExpression": self._Key("PK").eq(_pk(account_id)), "ProjectionExpression": "PK, SK"}
+        kwargs["ConsistentRead"] = True  # so nothing saved a moment ago is missed
         while True:
             page = self.table.query(**kwargs)
             with self.table.batch_writer() as batch:
@@ -905,3 +939,31 @@ class DynamoStore:
             if "LastEvaluatedKey" not in page:
                 return
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    def unlink(self, account_id: str) -> TokenRecord | None:
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": "PENDING"})
+        old = self.table.delete_item(Key={"PK": _pk(account_id), "SK": "TOKEN"}, ReturnValues="ALL_OLD")
+        return self._to_record(old["Attributes"]) if old.get("Attributes") else None
+
+    def put_deletion(self, entry: Deletion) -> None:
+        self.table.put_item(
+            Item={
+                "PK": f"DELETION#{entry.reference}",
+                "SK": "AUDIT",
+                "ttl": entry.requested_at + DELETION_TTL_SECONDS,
+                **asdict(entry),
+            }
+        )
+
+    def get_deletion(self, reference: str) -> Deletion | None:
+        key = {"PK": f"DELETION#{reference}", "SK": "AUDIT"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        if not item:
+            return None
+        return Deletion(
+            reference=item["reference"],
+            account_hash=item["account_hash"],
+            source=item["source"],
+            requested_at=int(item["requested_at"]),
+            completed_at=int(item["completed_at"]),
+        )

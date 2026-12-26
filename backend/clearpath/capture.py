@@ -125,6 +125,11 @@ class ImageCapture:
             return None
         key = image_key(account_id, device_id, taken_ms, component_id)
         self.images.put(key, image.content)
+        if self.store.get_linked(account_id) is None:
+            # Everything was deleted while this was saving, so delete this one too.
+            self.images.delete_account(account_id)
+            log.info("image discarded: the account is no longer linked", extra=ids)
+            return None
         log.info("image captured", extra={**details, "key": key})
         if self.finder:
             try:

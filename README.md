@@ -48,7 +48,7 @@ Access tokens last about 4 hours, refresh tokens about 30 days, and **refresh to
 
 ### Webhooks
 
-`POST /webhooks/ring` verifies `X-Signature` (HMAC-SHA256 over the raw body bytes, constant-time compare), de-duplicates on `meta.request_id` with a conditional write, puts the event on SQS and answers 200. If enqueueing fails it clears the de-dupe marker and answers 503 so Ring retries. The worker handles `app_integration_removed` by deleting everything stored for that account. `motion_detected` starts image capture (below).
+`POST /webhooks/ring` verifies `X-Signature` (HMAC-SHA256 over the raw body bytes, constant-time compare), de-duplicates on `meta.request_id` with a conditional write, puts the event on SQS and answers 200. If enqueueing fails it clears the de-dupe marker and answers 503 so Ring retries. The worker handles `app_integration_removed` by deleting everything stored for that account (see Account deletion). `motion_detected` starts image capture (below).
 
 ### Image capture
 
@@ -135,6 +135,20 @@ How it behaves:
 
 In the SES sandbox, only addresses verified in the SES console can receive email, up to 200 a day. Sending to anyone else needs [production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html).
 
+### Account deletion
+
+Ring requires deletion inside the app that covers every copy, a confirmation for the user, and an audit log of requests ([content policy 4.1.3](https://developer.amazon.com/docs/ring/content-policy.html)). There are two ways in, and both run `deletion.py`:
+
+- **In ClearPath**: `/account/delete` lists what goes, and the resident ticks a box and presses Delete. They land on `/account/deleted`, which shows when it finished and a reference such as `CP-1A2B3C4D5E6F`.
+- **In the Ring app**: removing ClearPath there sends `app_integration_removed`, and the worker deletes the same things.
+
+What happens, in order: the tokens are deleted, then every picture under `images/<account>/` and `reference/<account>/`, then every DynamoDB item under `ACCOUNT#<account>`. **Anything new that is stored about a person has to live in one of those places**, or be added to `delete_account` in `store.py` or `images.py`. A message goes on the queue before anything is deleted, so if the API is cut off, the worker finishes about a minute later.
+
+- **The resident still has to remove ClearPath in Ring.** With one-way account linking, Ring answers 403 when an app tries to remove itself. We ask Ring to pause the connection, and the confirmation page links to the resident's apps in Ring.
+- **Audit log**: `DELETION#<reference>` items in the table, kept for 2 years, with the dates, where the request came from, and a SHA-256 hash of the account id. To check whether an account was deleted, hash its id and look for it.
+- **Backups**: production keeps 7 days of point-in-time recovery, so deleted data is gone from backups after a week. After restoring a backup, delete every account whose hash is in the audit log again. Never turn on versioning for the images bucket: deleted pictures would stay as old versions.
+- **Logs and failed events** mention account and device ids. Keep every Lambda log group at 30 days or less (the CDK stack does; groups made by the console never expire). The dead-letter queue keeps events for 14 days.
+
 ## Local development
 
 ```bash
@@ -200,5 +214,5 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
 - **Signing in on a second device means linking again.** Ring allows one link per account, so the resident has to remove ClearPath, which deletes their route, and connect again. Add another way to sign in, such as an emailed link, before launch.
-- **Not built yet:** naming the object, notifications, and in-app account deletion.
+- **Not built yet:** naming the object.
 - **Custom domain**: staging uses the `execute-api` URL. Add a domain before certification so the URLs don't change between stacks.

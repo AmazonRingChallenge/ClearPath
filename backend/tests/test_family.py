@@ -354,6 +354,18 @@ def test_removing_clearpath_removes_family_too(home):
     assert home.store.list_members("margaret") == [] and home.store.list_tasks("margaret") == []
 
 
+def test_deleting_the_account_in_clearpath_ends_family_access(home):
+    margaret = home.resident()
+    _, sam = home.helper(margaret, email="sam@example.com")
+    act(sam, home.find(), "handle")
+    assert sam.get("/account/delete").status_code == 401
+    sam.post("/account/delete", data={"confirm": "yes"}, follow_redirects=False)
+    assert sam.get("/api/shared").status_code == 200
+    margaret.post("/account/delete", data={"confirm": "yes"}, follow_redirects=False)
+    assert sam.get("/api/shared").status_code == 401
+    assert home.store.list_members("margaret") == [] and home.store.list_tasks("margaret") == []
+
+
 def test_requests_other_websites_could_send_are_refused(home):
     margaret = home.resident()
     sam_id, sam = home.helper(margaret)

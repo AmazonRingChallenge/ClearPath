@@ -6,7 +6,7 @@ Routes that the Ring Developer Portal points at:
   POST /ring/link        the resident confirms on our page; we finish the link with Ring
   POST /oauth/token      Token Exchange URL (Ring posts the one-time authorization code)
   POST /webhooks/ring    Webhook URL (signed events)
-The other pages are in home.py, walking_routes.py and family_pages.py, and their shared look in pages.py.
+The other pages are in home.py, walking_routes.py, account.py and family_pages.py, and their shared look in pages.py.
 GET on /oauth/token and /webhooks/ring answers the portal's reachability probe.
 """
 
@@ -23,7 +23,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import family_pages, home, walking_routes
+from . import account, family_pages, home, walking_routes
 from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
@@ -70,6 +70,7 @@ def create_app(deps: Deps) -> FastAPI:
     app.include_router(walking_routes.create_router(deps.store, deps.images))
     app.include_router(create_alert_router(deps.store, deps.emails, deps.base_url))
     app.include_router(family_pages.create_router(deps.store, deps.images, deps.emails, deps.base_url))
+    app.include_router(account.create_router(deps.store, deps.images, deps.queue, deps.ring))
     app.mount("/static", static_files)
 
     @app.get("/healthz")
@@ -129,7 +130,7 @@ def create_app(deps: Deps) -> FastAPI:
   <li>{icon("check")}<span>tell the people you choose when something may be blocking a route</span></li>
  </ul>
  <p>ClearPath does not recognise faces, identify people or sell your data. You can disconnect
- at any time in the Ring app, and ClearPath then deletes your data.</p>
+ at any time in the Ring app, or delete your account in ClearPath. Either way, your data is deleted.</p>
  <form method="post" action="/ring/link">
   <input type="hidden" name="nonce" value="{html.escape(nonce)}">
   <input type="hidden" name="time" value="{html.escape(time)}">

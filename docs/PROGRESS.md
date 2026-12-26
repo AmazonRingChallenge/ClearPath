@@ -32,7 +32,7 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 11 | Obstruction detection | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 25 MB, so the upload takes longer than before | Done |
 | 12 | New look, home and history | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. History starts from this upload | **Next** |
 | 13 | Email alerts | In SES (us-east-2), verify the address to send from and, in the sandbox, each address to send to. Inline policy `clearpath-staging-email` on the role: `ses:SendEmail`. New code zip, `CLEARPATH_EMAIL_FROM` and `CLEARPATH_BASE_URL` on `clearpath-staging-api` and `clearpath-staging-worker`. Then open `/alerts` | Not started |
-| 14 | Family access and tasks | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. Emailed invitations and family alerts need step 13; without it, invitations are links the resident sends |  |
+| 14 | Family access and tasks | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. Emailed invitations and family alerts need step 13; without it, invitations are links the resident sends | Not started |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -60,6 +60,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Webhook receiver: signature check, duplicate skip, queue hand-off under 5 s | Built and tested |
 | Rotating refresh tokens with a per-account lock, plus a daily refresh job | Built and tested |
 | Delete all account data when the resident removes ClearPath in the Ring app | Built and tested |
+| Delete the account inside ClearPath, with confirmation and an audit log (Ring requires this) | Built and tested, not yet on staging |
 | `scripts/ring_images.py`: list devices, save the latest camera images | Built, not yet run on a real camera |
 | Image capture after motion, saved to S3 for 7 days | Working on the real camera |
 | Sign-in, approving a clear picture, marking the walking route | Working on the real camera |
@@ -91,6 +92,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-26 | Account deletion inside ClearPath built. |
 | 2026-12-26 | Email alerts built. |
 | 2026-12-26 | Family access and tasks built. |
 | 2026-12-26 | New look, home page and history built. |

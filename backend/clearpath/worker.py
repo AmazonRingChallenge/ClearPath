@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .capture import ImageCapture
+from .deletion import FINISH_EVENT, delete_after_removal, delete_everything
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -31,14 +32,16 @@ def handle_event(
     account_id = meta.get("account_id")
     device = attrs.get("source")
 
-    if event_type == "app_integration_removed":
+    images = capture.images if capture else None
+
+    if event_type == FINISH_EVENT:
+        # Sent with every request made in ClearPath, in case the API was cut off part way.
+        delete_everything(store, images, account_id, reference=attrs["reference"], source="clearpath")
+    elif event_type == "app_integration_removed":
         # The resident removed ClearPath in the Ring app. Ring has already revoked
         # the tokens; delete everything stored for this account straight away.
         if account_id:
-            store.delete_account(account_id)
-            if capture and capture.images:
-                capture.images.delete_account(account_id)
-            log.info("integration removed; account data deleted", extra={"account_id": account_id})
+            delete_after_removal(store, images, account_id, meta.get("request_id"))
         else:
             log.warning("app_integration_removed without an account id")
     elif event_type == "motion_detected":
