@@ -15,6 +15,7 @@ For each new picture, everything we're already watching is one of these:
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 from dataclasses import replace
 
@@ -22,7 +23,7 @@ import numpy as np
 
 from .detection import GRID, Comparison, Picture, UnreadablePicture, align, box, compare, route_mask, same_thing
 from .images import ImageStore
-from .store import RouteWatch, Store, WalkingRoute, WatchedThing
+from .store import Finding, RouteWatch, Store, WalkingRoute, WatchedThing
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,20 @@ def _same_spot(a: np.ndarray, b: np.ndarray) -> bool:
 
 def _is_obstruction(thing: WatchedThing) -> bool:
     return thing.sightings >= MIN_SIGHTINGS and thing.seen_ms - thing.first_ms >= MIN_SPAN_MS
+
+
+def _finding(watch: RouteWatch, thing: WatchedThing) -> Finding:
+    # A thing keeps its spot (mask) for as long as it's watched, so this id stays the same.
+    spot = hashlib.sha256(thing.mask.encode()).hexdigest()[:8]
+    return Finding(
+        account_id=watch.account_id,
+        id=f"{thing.flagged_ms}-{spot}",
+        camera=watch.camera,
+        first_ms=thing.first_ms,
+        flagged_ms=thing.flagged_ms,
+        seen_ms=thing.seen_ms,
+        box=thing.box,
+    )
 
 
 class ObstructionFinder:
@@ -95,6 +110,7 @@ class ObstructionFinder:
             log.warning("route not checked: too many pictures at once", extra=ids)
             return None
 
+        self._keep_history(new)
         if self.store.get_linked(account_id) is None:
             # The resident removed ClearPath while this was running. Keep nothing.
             self.store.delete_account(account_id)
@@ -110,6 +126,17 @@ class ObstructionFinder:
             },
         )
         return new
+
+    def _keep_history(self, watch: RouteWatch) -> None:
+        """Save the possible obstructions there are now, and end the saved ones that are gone.
+        Works from the full list each time, so the next picture repairs anything missed."""
+        current = [_finding(watch, t) for t in watch.things if t.flagged_ms]
+        for finding in current:
+            self.store.put_finding(finding)
+        ids = {f.id for f in current}
+        for finding in self.store.list_findings(watch.account_id):
+            if finding.camera == watch.camera and not finding.ended_ms and finding.id not in ids:
+                self.store.end_finding(watch.account_id, finding.id, watch.last_ms, "cleared")
 
     def _compare(self, route: WalkingRoute, picture: Picture) -> Comparison | None:
         """Compare with every approved picture. Something is new only if none of them explains it."""
