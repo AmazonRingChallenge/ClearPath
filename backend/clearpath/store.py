@@ -8,21 +8,24 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / SESSION#<hash>     a browser the resident is signed in on (TTL)
   ACCOUNT#<ring_account_id> / ROUTE#<camera>     the walking route drawn for a camera
   ACCOUNT#<ring_account_id> / WATCH#<camera>     what is new on that route, and for how long
+  ACCOUNT#<ring_account_id> / ALERTS             the address alerts go to, and how often
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
 can be matched against a nonce and linked accounts can be refreshed in bulk.
-Only the data needed is stored: no email, no name. Images are kept in S3 (images.py), not here.
+Only the data needed is stored: no name, and no email address unless the resident gives one
+for alerts. Images are kept in S3 (images.py), not here.
 """
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Protocol
 
 PENDING_TTL_SECONDS = 15 * 60
@@ -83,6 +86,27 @@ class RouteWatch:
     version: int = 0  # for conditional writes
 
 
+@dataclass
+class AlertSettings:
+    """Email alerts to the resident (see alerts.py and alert_pages.py)."""
+
+    account_id: str
+    link_token: str  # in the links of every email we send; see alerts.py for what it allows
+    email: str | None = None  # confirmed with a code
+    enabled: bool = False
+    every_days: int = 1  # at most one alert in this many days
+    last_sent_at: int = 0  # epoch seconds
+    alerted: dict[str, int] = field(default_factory=dict)  # camera -> flagged_ms of the newest thing told about
+    # A code we emailed, to confirm `code_email` or to sign in. Hashing six digits would hide nothing.
+    code: str | None = None
+    code_for: str = ""  # "address" or "sign-in"
+    code_email: str = ""
+    code_until: int = 0
+    code_tries: int = 0
+    mails_at: list[int] = field(default_factory=list)  # codes and test emails, to limit how many we send
+    version: int = 0  # for conditional writes
+
+
 class Store(Protocol):
     def put_pending(self, record: TokenRecord) -> None: ...
     def list_pending(self) -> list[TokenRecord]: ...
@@ -101,6 +125,8 @@ class Store(Protocol):
     def list_routes(self, account_id: str) -> list[WalkingRoute]: ...
     def get_watch(self, account_id: str, camera: str) -> RouteWatch | None: ...
     def put_watch(self, watch: RouteWatch, expected_version: int) -> bool: ...  # 0 means none exists yet
+    def get_alerts(self, account_id: str) -> AlertSettings | None: ...
+    def put_alerts(self, settings: AlertSettings) -> bool: ...  # False if someone else saved first
     def delete_account(self, account_id: str) -> None: ...
 
 
@@ -117,6 +143,7 @@ class MemoryStore:
         self.sessions: dict[tuple[str, str], float] = {}
         self.routes: dict[tuple[str, str], WalkingRoute] = {}
         self.watches: dict[tuple[str, str], RouteWatch] = {}
+        self.alerts: dict[str, AlertSettings] = {}
 
     def put_pending(self, record: TokenRecord) -> None:
         with self._lock:
@@ -210,11 +237,24 @@ class MemoryStore:
             self.watches[watch.account_id, watch.camera] = watch
             return True
 
+    def get_alerts(self, account_id: str) -> AlertSettings | None:
+        with self._lock:
+            return copy.deepcopy(self.alerts.get(account_id))
+
+    def put_alerts(self, settings: AlertSettings) -> bool:
+        with self._lock:
+            current = self.alerts.get(settings.account_id)
+            if (current.version if current else 0) != settings.version:
+                return False
+            self.alerts[settings.account_id] = replace(settings, version=settings.version + 1)
+            return True
+
     def delete_account(self, account_id: str) -> None:
         with self._lock:
             self.pending.pop(account_id, None)
             self.linked.pop(account_id, None)
             self.locks.pop(account_id, None)
+            self.alerts.pop(account_id, None)
             self.sessions = {k: v for k, v in self.sessions.items() if k[0] != account_id}
             self.routes = {k: v for k, v in self.routes.items() if k[0] != account_id}
             self.watches = {k: v for k, v in self.watches.items() if k[0] != account_id}
@@ -419,6 +459,28 @@ class DynamoStore:
             "data": json.dumps(asdict(watch)),
         }
         unchanged = self._Attr("version").eq(expected_version) if expected_version else self._Attr("PK").not_exists()
+        try:
+            self.table.put_item(Item=item, ConditionExpression=unchanged)
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    def get_alerts(self, account_id: str) -> AlertSettings | None:
+        item = self.table.get_item(Key={"PK": _pk(account_id), "SK": "ALERTS"}, ConsistentRead=True).get("Item")
+        return AlertSettings(**json.loads(item["data"])) if item else None
+
+    def put_alerts(self, settings: AlertSettings) -> bool:
+        new = replace(settings, version=settings.version + 1)
+        item = {
+            "PK": _pk(new.account_id),
+            "SK": "ALERTS",
+            "version": new.version,
+            "data": json.dumps(asdict(new)),
+        }
+        # An existing version must still be there, so this can't bring back a deleted account.
+        unchanged = self._Attr("version").eq(settings.version) if settings.version else self._Attr("PK").not_exists()
         try:
             self.table.put_item(Item=item, ConditionExpression=unchanged)
             return True

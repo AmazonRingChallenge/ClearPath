@@ -46,7 +46,7 @@ MOVED_AFTER = 2
 _CAMERA = re.compile(r"[A-Za-z0-9_.~%-]+(/[A-Za-z0-9_.~%-]+)?")
 
 _PRIVATE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
-_PAGE_HEADERS = {
+PAGE_HEADERS = {
     **_PRIVATE,
     "Content-Security-Policy": (
         "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -173,8 +173,8 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
     def routes_page(request: Request) -> HTMLResponse:
         session = current_session(store, request)
         if session is None:
-            return HTMLResponse(signed_out_html, status_code=401, headers=_PAGE_HEADERS)
-        response = HTMLResponse(page_html, headers=_PAGE_HEADERS)
+            return HTMLResponse(signed_out_html, status_code=401, headers=PAGE_HEADERS)
+        response = HTMLResponse(page_html, headers=PAGE_HEADERS)
         renew(store, response, session)
         return response
 

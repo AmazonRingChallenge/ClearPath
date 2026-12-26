@@ -23,6 +23,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
 from .emails import EmailSender
@@ -89,6 +90,7 @@ def create_app(deps: Deps) -> FastAPI:
     app = FastAPI(title="ClearPath", docs_url=None, redoc_url=None, openapi_url=None)
     signing_key = deps.creds.hmac_signing_key
     app.include_router(create_router(deps.store, deps.images))
+    app.include_router(create_alert_router(deps.store, deps.emails, deps.base_url))
     app.mount("/static", static_files)
 
     @app.get("/", response_class=HTMLResponse)

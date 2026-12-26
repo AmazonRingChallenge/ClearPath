@@ -12,6 +12,7 @@ import json
 import logging
 from functools import lru_cache
 
+from .alerts import ObstructionAlerts
 from .capture import ImageCapture, ImageNotReady
 from .config import load_ring_credentials, load_settings
 from .emails import EmailSender, make_email_sender
@@ -68,7 +69,14 @@ def _capture() -> ImageCapture:
     # Imported here because numpy is slow to load and only the worker needs it.
     from .obstructions import ObstructionFinder
 
-    return ImageCapture(_store(), _ring(), images, finder=ObstructionFinder(_store(), images))
+    emails, base_url = _emails(), load_settings().base_url
+    return ImageCapture(
+        _store(),
+        _ring(),
+        images,
+        finder=ObstructionFinder(_store(), images),
+        alerts=ObstructionAlerts(_store(), emails, base_url) if emails and base_url else None,
+    )
 
 
 @lru_cache(maxsize=1)

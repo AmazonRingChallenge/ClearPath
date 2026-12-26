@@ -80,3 +80,10 @@ details { margin-top: 1rem; max-width: 42rem; }
 .check { display: flex; gap: .75rem; align-items: flex-start; max-width: 42rem; padding: .5rem 0; cursor: pointer; }
 .check input { flex: none; width: 1.5rem; height: 1.5rem; margin: .125rem 0 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Alert settings and sign-in by email */
+fieldset { border: 0; margin: 1rem 0 0; padding: 0; }
+legend { padding: 0; font-weight: 600; }
+.field { display: block; max-width: 24rem; margin: 1rem 0; }
+.field span { display: block; font-weight: 600; margin-bottom: .25rem; }
+.field input { width: 100%; min-height: 3rem; padding: .5rem .75rem; font: inherit; border: 2px solid #6e7781; border-radius: .5rem; }
