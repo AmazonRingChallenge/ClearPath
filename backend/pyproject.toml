@@ -9,6 +9,8 @@ dependencies = [
   "httpx>=0.27",
   "boto3>=1.35",
   "python-multipart>=0.0.9",
+  "numpy>=2.2",
+  "pillow>=11",
 ]
 
 [project.optional-dependencies]
@@ -22,7 +24,7 @@ build-backend = "setuptools.build_meta"
 include = ["clearpath*"]
 
 [tool.setuptools.package-data]
-clearpath = ["static/*"]
+clearpath = ["static/*", "templates/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

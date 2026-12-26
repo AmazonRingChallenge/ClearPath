@@ -7,24 +7,42 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / REFRESH_LOCK   short lease so only one refresh runs at a time
   ACCOUNT#<ring_account_id> / SESSION#<hash>     a browser the resident is signed in on (TTL)
   ACCOUNT#<ring_account_id> / ROUTE#<camera>     the walking route drawn for a camera
+  ACCOUNT#<ring_account_id> / WATCH#<camera>     what is new on that route, and for how long
+  ACCOUNT#<ring_account_id> / ALERTS             the address alerts go to, and how often
+  ACCOUNT#<ring_account_id> / MEMBER#<id>        someone the resident invited, and what they may see
+  ACCOUNT#<ring_account_id> / FSESSION#<hash>    a browser that person is signed in on (TTL)
+  ACCOUNT#<ring_account_id> / TASK#<finding id>  who is handling a possible obstruction (TTL)
+  ACCOUNT#<ring_account_id> / INVITES#<day>      invitations emailed that day, to limit them (TTL)
+  ACCOUNT#<ring_account_id> / FINDING#<id>       a possible obstruction, for the history page (TTL)
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
+  DELETION#<reference>      / AUDIT          proof that an account was deleted (2 year TTL)
+
+Everything about a person goes under ACCOUNT#<ring_account_id>: delete_account removes that
+whole partition. Anything stored elsewhere needs its own deletion there.
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
 can be matched against a nonce and linked accounts can be refreshed in bulk.
-Only the data needed is stored: no email, no name. Images are kept in S3 (images.py), not here.
+Only the data needed is stored: nothing that names the resident, and no email address unless
+they give one for alerts. For the people they invite, a name and (optionally) an email address.
+Images are kept in S3 (images.py), not here.
 """
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from typing import Protocol
 
 PENDING_TTL_SECONDS = 15 * 60
 WEBHOOK_TTL_SECONDS = 2 * 24 * 60 * 60
+DELETION_TTL_SECONDS = 2 * 365 * 24 * 60 * 60
+# How long the history goes back. Counted from when a finding was last seen or ended.
+FINDING_DAYS = 30
 
 
 @dataclass
@@ -44,6 +62,133 @@ class WalkingRoute:
     taken_ms: int  # the approved reference image
     points: list[tuple[float, float]]  # polygon corners, as shares of the image's width and height
     updated_at: int  # epoch seconds
+    also_clear: list[int] = field(default_factory=list)  # more approved pictures, for other light
+
+    @property
+    def version(self) -> str:
+        """Changes whenever the route or an approved picture does, so older findings no longer apply."""
+        parts = json.dumps([self.updated_at, self.taken_ms, self.points, self.also_clear])
+        return hashlib.sha256(parts.encode()).hexdigest()[:16]
+
+
+@dataclass
+class WatchedThing:
+    """Something that isn't in the approved pictures (see obstructions.py)."""
+
+    mask: str  # the spot it covers, packed
+    first_ms: int
+    seen_ms: int  # the newest picture that shows it
+    counted_ms: int  # the newest one that counted as a sighting
+    shift: tuple[int, int]
+    box: list[float]  # left, top, right, bottom in that picture, as shares of its width and height
+    sightings: int = 1
+    covered: int = 0  # pictures in a row where something was in front of it
+    flagged_ms: int = 0  # when it became a possible obstruction; 0 if it isn't one
+
+
+@dataclass
+class RouteWatch:
+    account_id: str
+    camera: str
+    route_version: str
+    last_ms: int  # the newest picture looked at
+    checked_ms: int = 0  # the newest one that could be compared
+    problem: str | None = None  # why the newest one couldn't be: moved, night, dark
+    problem_count: int = 0
+    things: list[WatchedThing] = field(default_factory=list)
+    version: int = 0  # for conditional writes
+
+
+@dataclass(frozen=True)
+class Deletion:
+    """An audit entry for one deletion request (see deletion.py). Holds no account id."""
+
+    reference: str  # shown to the resident
+    account_hash: str
+    source: str  # "clearpath" (asked on our page) or "ring" (removed ClearPath in the Ring app)
+    requested_at: int  # epoch seconds
+    completed_at: int = 0  # 0 until everything is gone
+
+
+@dataclass
+class AlertSettings:
+    """Email alerts to the resident (see alerts.py and alert_pages.py)."""
+
+    account_id: str
+    link_token: str  # in the links of every email we send; see alerts.py for what it allows
+    email: str | None = None  # confirmed with a code
+    enabled: bool = False
+    every_days: int = 1  # at most one alert in this many days
+    last_sent_at: int = 0  # epoch seconds
+    alerted: dict[str, int] = field(default_factory=dict)  # camera -> flagged_ms of the newest thing told about
+    # A code we emailed, to confirm `code_email` or to sign in. Hashing six digits would hide nothing.
+    code: str | None = None
+    code_for: str = ""  # "address" or "sign-in"
+    code_email: str = ""
+    code_until: int = 0
+    code_tries: int = 0
+    mails_at: list[int] = field(default_factory=list)  # codes and test emails, to limit how many we send
+    version: int = 0  # for conditional writes
+
+
+@dataclass
+class Finding:
+    """One possible obstruction, from being flagged until it's gone. Times and a spot, no picture."""
+
+    account_id: str
+    id: str  # starts with flagged_ms, so ids sort by time
+    camera: str
+    first_ms: int  # the first picture that showed it
+    flagged_ms: int
+    seen_ms: int  # the newest picture that shows it; the picture itself is deleted after 7 days
+    box: list[float]  # as in WatchedThing
+    ended_ms: int = 0  # 0 while it's still there
+    ended: str | None = None  # cleared: a picture showed the route clear. dismissed: the resident
+    # said nothing was there. restarted: the route or its approved pictures changed.
+
+    @property
+    def expires_at(self) -> int:
+        return (self.ended_ms or self.seen_ms) // 1000 + FINDING_DAYS * 24 * 60 * 60
+
+
+@dataclass
+class Member:
+    """Someone the resident invited to help (see family.py)."""
+
+    account_id: str
+    member_id: str
+    name: str
+    home_name: str  # what the invitation calls the resident's home
+    cameras: list[str]  # the only cameras whose findings this person sees
+    pictures: bool  # whether they also see the pictures
+    created_at: int  # epoch seconds
+    email: str | None = None
+    joined_at: int = 0  # 0 until they first accept
+    invite_hash: str | None = None  # the one invitation link that works now
+    invite_expires: int = 0
+    # Email alerts, which only this person can turn on (see alerts.py).
+    alert_days: int = 0  # at most one email in this many days; 0 is off
+    alert_confirmed: str | None = None  # the address they confirmed
+    alert_key: str | None = None  # in the links of emails to them
+    alert_sent_at: int = 0
+    alerted: dict[str, int] = field(default_factory=dict)  # as in AlertSettings
+
+
+@dataclass
+class Task:
+    """What someone said they did about a finding. Without one, nobody has responded yet."""
+
+    account_id: str
+    finding_id: str
+    state: str  # open, handling or resolved
+    by: str  # a member id, or "" for the resident
+    at_ms: int
+    expires_at: int  # epoch seconds
+    version: int = 0  # for conditional writes
+
+
+def _member_order(member: Member) -> tuple[int, str]:
+    return member.created_at, member.member_id
 
 
 class Store(Protocol):
@@ -62,7 +207,32 @@ class Store(Protocol):
     def delete_session(self, account_id: str, token_hash: str) -> None: ...
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None: ...  # returns the one it replaced
     def list_routes(self, account_id: str) -> list[WalkingRoute]: ...
+    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None: ...
+    def put_watch(self, watch: RouteWatch, expected_version: int) -> bool: ...  # 0 means none exists yet
+    def get_alerts(self, account_id: str) -> AlertSettings | None: ...
+    def put_alerts(self, settings: AlertSettings) -> bool: ...  # False if someone else saved first
+    def unlink(self, account_id: str) -> TokenRecord | None: ...  # deletes the tokens, returning the linked ones
+    def put_finding(self, finding: Finding) -> None: ...  # new, or seen again; never reopens an ended one
+    def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool: ...  # False if it had
+    def get_finding(self, account_id: str, finding_id: str) -> Finding | None: ...
+    def list_findings(self, account_id: str) -> list[Finding]: ...  # newest first
+    def add_member(self, member: Member) -> None: ...
+    def get_member(self, account_id: str, member_id: str) -> Member | None: ...
+    def list_members(self, account_id: str) -> list[Member]: ...
+    def update_member(self, account_id: str, member_id: str, **changes) -> Member | None: ...  # None if removed
+    def claim_family_alert(self, member: Member, sent_at: int, alerted: dict[str, int]) -> bool: ...  # False if late
+    def accept_invite(self, account_id: str, member_id: str, invite_hash: str) -> Member | None: ...  # works once
+    def remove_member(self, account_id: str, member_id: str) -> None: ...  # and signs them out
+    def put_family_session(self, account_id: str, member_id: str, token_hash: str, seconds: int) -> None: ...
+    def family_session_member(self, account_id: str, token_hash: str) -> str | None: ...
+    def delete_family_session(self, account_id: str, token_hash: str) -> None: ...
+    def get_task(self, account_id: str, finding_id: str) -> Task | None: ...
+    def list_tasks(self, account_id: str) -> list[Task]: ...
+    def put_task(self, task: Task, expected_version: int) -> bool: ...  # 0 means none exists yet
+    def count_invite_email(self, account_id: str, day: str) -> int: ...  # how many that day, with this one
     def delete_account(self, account_id: str) -> None: ...
+    def put_deletion(self, entry: Deletion) -> None: ...
+    def get_deletion(self, reference: str) -> Deletion | None: ...
 
 
 # ── In-memory store (tests and local runs) ─────────────────────────────────
@@ -77,6 +247,14 @@ class MemoryStore:
         self.webhooks: set[str] = set()
         self.sessions: dict[tuple[str, str], float] = {}
         self.routes: dict[tuple[str, str], WalkingRoute] = {}
+        self.watches: dict[tuple[str, str], RouteWatch] = {}
+        self.alerts: dict[str, AlertSettings] = {}
+        self.members: dict[tuple[str, str], Member] = {}
+        self.family_sessions: dict[tuple[str, str], tuple[str, float]] = {}
+        self.tasks: dict[tuple[str, str], Task] = {}
+        self.invite_emails: dict[tuple[str, str], int] = {}
+        self.deletions: dict[str, Deletion] = {}
+        self.findings: dict[tuple[str, str], Finding] = {}
 
     def put_pending(self, record: TokenRecord) -> None:
         with self._lock:
@@ -158,13 +336,161 @@ class MemoryStore:
         with self._lock:
             return [r for (owner, _), r in self.routes.items() if owner == account_id]
 
+    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None:
+        with self._lock:
+            return self.watches.get((account_id, camera))
+
+    def put_watch(self, watch: RouteWatch, expected_version: int) -> bool:
+        with self._lock:
+            current = self.watches.get((watch.account_id, watch.camera))
+            if (current.version if current else 0) != expected_version:
+                return False
+            self.watches[watch.account_id, watch.camera] = watch
+            return True
+
+    def get_alerts(self, account_id: str) -> AlertSettings | None:
+        with self._lock:
+            return copy.deepcopy(self.alerts.get(account_id))
+
+    def put_alerts(self, settings: AlertSettings) -> bool:
+        with self._lock:
+            current = self.alerts.get(settings.account_id)
+            if (current.version if current else 0) != settings.version:
+                return False
+            self.alerts[settings.account_id] = replace(settings, version=settings.version + 1)
+            return True
+
+    def put_finding(self, finding: Finding) -> None:
+        with self._lock:
+            current = self.findings.get((finding.account_id, finding.id))
+            if current is None or (not current.ended_ms and current.seen_ms <= finding.seen_ms):
+                self.findings[finding.account_id, finding.id] = finding
+
+    def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool:
+        with self._lock:
+            current = self.findings.get((account_id, finding_id))
+            if current is None or current.ended_ms:
+                return False
+            self.findings[account_id, finding_id] = replace(current, ended_ms=ended_ms, ended=ended)
+            return True
+
+    def get_finding(self, account_id: str, finding_id: str) -> Finding | None:
+        with self._lock:
+            found = self.findings.get((account_id, finding_id))
+        return found if found and found.expires_at > time.time() else None
+
+    def list_findings(self, account_id: str) -> list[Finding]:
+        with self._lock:
+            found = [f for (owner, _), f in self.findings.items() if owner == account_id and f.expires_at > time.time()]
+        return sorted(found, key=lambda f: f.id, reverse=True)
+
+    def add_member(self, member: Member) -> None:
+        with self._lock:
+            self.members[member.account_id, member.member_id] = member
+
+    def get_member(self, account_id: str, member_id: str) -> Member | None:
+        with self._lock:
+            return self.members.get((account_id, member_id))
+
+    def list_members(self, account_id: str) -> list[Member]:
+        with self._lock:
+            return sorted((m for (a, _), m in self.members.items() if a == account_id), key=_member_order)
+
+    def update_member(self, account_id: str, member_id: str, **changes) -> Member | None:
+        with self._lock:
+            member = self.members.get((account_id, member_id))
+            if member is None:
+                return None
+            self.members[account_id, member_id] = replace(member, **changes)
+            return self.members[account_id, member_id]
+
+    def claim_family_alert(self, member: Member, sent_at: int, alerted: dict[str, int]) -> bool:
+        key = member.account_id, member.member_id
+        with self._lock:
+            current = self.members.get(key)
+            if current is None or current.alert_sent_at != member.alert_sent_at:
+                return False
+            self.members[key] = replace(current, alert_sent_at=sent_at, alerted=alerted)
+            return True
+
+    def accept_invite(self, account_id: str, member_id: str, invite_hash: str) -> Member | None:
+        now = int(time.time())
+        with self._lock:
+            member = self.members.get((account_id, member_id))
+            if member is None or member.invite_hash != invite_hash or member.invite_expires <= now:
+                return None
+            member = replace(member, invite_hash=None, invite_expires=0, joined_at=member.joined_at or now)
+            self.members[account_id, member_id] = member
+            return member
+
+    def remove_member(self, account_id: str, member_id: str) -> None:
+        with self._lock:
+            self.members.pop((account_id, member_id), None)
+            self.family_sessions = {
+                k: v for k, v in self.family_sessions.items() if k[0] != account_id or v[0] != member_id
+            }
+
+    def put_family_session(self, account_id: str, member_id: str, token_hash: str, seconds: int) -> None:
+        with self._lock:
+            self.family_sessions[account_id, token_hash] = (member_id, time.time() + seconds)
+
+    def family_session_member(self, account_id: str, token_hash: str) -> str | None:
+        with self._lock:
+            member_id, expires = self.family_sessions.get((account_id, token_hash), (None, 0))
+            return member_id if expires > time.time() else None
+
+    def delete_family_session(self, account_id: str, token_hash: str) -> None:
+        with self._lock:
+            self.family_sessions.pop((account_id, token_hash), None)
+
+    def get_task(self, account_id: str, finding_id: str) -> Task | None:
+        with self._lock:
+            return self.tasks.get((account_id, finding_id))
+
+    def list_tasks(self, account_id: str) -> list[Task]:
+        with self._lock:
+            return [t for (owner, _), t in self.tasks.items() if owner == account_id]
+
+    def put_task(self, task: Task, expected_version: int) -> bool:
+        with self._lock:
+            current = self.tasks.get((task.account_id, task.finding_id))
+            if (current.version if current else 0) != expected_version:
+                return False
+            self.tasks[task.account_id, task.finding_id] = task
+            return True
+
+    def count_invite_email(self, account_id: str, day: str) -> int:
+        with self._lock:
+            self.invite_emails[account_id, day] = self.invite_emails.get((account_id, day), 0) + 1
+            return self.invite_emails[account_id, day]
+
     def delete_account(self, account_id: str) -> None:
         with self._lock:
             self.pending.pop(account_id, None)
             self.linked.pop(account_id, None)
             self.locks.pop(account_id, None)
+            self.alerts.pop(account_id, None)
             self.sessions = {k: v for k, v in self.sessions.items() if k[0] != account_id}
             self.routes = {k: v for k, v in self.routes.items() if k[0] != account_id}
+            self.watches = {k: v for k, v in self.watches.items() if k[0] != account_id}
+            self.members = {k: v for k, v in self.members.items() if k[0] != account_id}
+            self.family_sessions = {k: v for k, v in self.family_sessions.items() if k[0] != account_id}
+            self.tasks = {k: v for k, v in self.tasks.items() if k[0] != account_id}
+            self.invite_emails = {k: v for k, v in self.invite_emails.items() if k[0] != account_id}
+            self.findings = {k: v for k, v in self.findings.items() if k[0] != account_id}
+
+    def unlink(self, account_id: str) -> TokenRecord | None:
+        with self._lock:
+            self.pending.pop(account_id, None)
+            return self.linked.pop(account_id, None)
+
+    def put_deletion(self, entry: Deletion) -> None:
+        with self._lock:
+            self.deletions[entry.reference] = entry
+
+    def get_deletion(self, reference: str) -> Deletion | None:
+        with self._lock:
+            return self.deletions.get(reference)
 
 
 # ── DynamoDB store ─────────────────────────────────────────────────────────
@@ -331,6 +657,7 @@ class DynamoStore:
             taken_ms=int(item["taken_ms"]),
             points=[(x, y) for x, y in json.loads(item["points"])],
             updated_at=int(item["updated_at"]),
+            also_clear=[int(ms) for ms in item.get("also_clear", [])],
         )
 
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None:
@@ -347,9 +674,263 @@ class DynamoStore:
         page = self.table.query(KeyConditionExpression=condition, ConsistentRead=True)
         return [self._to_route(i) for i in page["Items"]]
 
+    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None:
+        key = {"PK": _pk(account_id), "SK": f"WATCH#{camera}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        if not item:
+            return None
+        data = json.loads(item["data"])
+        things = [WatchedThing(**{**t, "shift": tuple(t["shift"])}) for t in data.pop("things")]
+        return RouteWatch(**data, things=things)
+
+    def put_watch(self, watch: RouteWatch, expected_version: int) -> bool:
+        # One JSON field, like a route's points. Only the version is needed on its own.
+        item = {
+            "PK": _pk(watch.account_id),
+            "SK": f"WATCH#{watch.camera}",
+            "version": watch.version,
+            "data": json.dumps(asdict(watch)),
+        }
+        unchanged = self._Attr("version").eq(expected_version) if expected_version else self._Attr("PK").not_exists()
+        try:
+            self.table.put_item(Item=item, ConditionExpression=unchanged)
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    def get_alerts(self, account_id: str) -> AlertSettings | None:
+        item = self.table.get_item(Key={"PK": _pk(account_id), "SK": "ALERTS"}, ConsistentRead=True).get("Item")
+        return AlertSettings(**json.loads(item["data"])) if item else None
+
+    def put_alerts(self, settings: AlertSettings) -> bool:
+        new = replace(settings, version=settings.version + 1)
+        item = {
+            "PK": _pk(new.account_id),
+            "SK": "ALERTS",
+            "version": new.version,
+            "data": json.dumps(asdict(new)),
+        }
+        # An existing version must still be there, so this can't bring back a deleted account.
+        unchanged = self._Attr("version").eq(settings.version) if settings.version else self._Attr("PK").not_exists()
+        try:
+            self.table.put_item(Item=item, ConditionExpression=unchanged)
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    def put_finding(self, finding: Finding) -> None:
+        item = {
+            "PK": _pk(finding.account_id),
+            "SK": f"FINDING#{finding.id}",
+            **asdict(finding),
+            "box": json.dumps(finding.box),
+            "ttl": finding.expires_at,
+        }
+        still_open = self._Attr("ended_ms").eq(0) & self._Attr("seen_ms").lte(finding.seen_ms)
+        try:
+            self.table.put_item(Item=item, ConditionExpression=self._Attr("PK").not_exists() | still_open)
+        except Exception as exc:
+            if not self._conditional_failed(exc):
+                raise
+
+    def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool:
+        try:
+            self.table.update_item(
+                Key={"PK": _pk(account_id), "SK": f"FINDING#{finding_id}"},
+                UpdateExpression="SET ended_ms = :ms, ended = :how, #ttl = :ttl",
+                ExpressionAttributeNames={"#ttl": "ttl"},
+                ExpressionAttributeValues={
+                    ":ms": ended_ms,
+                    ":how": ended,
+                    ":ttl": ended_ms // 1000 + FINDING_DAYS * 24 * 60 * 60,
+                },
+                # Also false for an item that isn't there, so this never brings back deleted data.
+                ConditionExpression=self._Attr("ended_ms").eq(0),
+            )
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    @staticmethod
+    def _to_finding(item: dict) -> Finding:
+        times = {name: int(item[name]) for name in ("first_ms", "flagged_ms", "seen_ms", "ended_ms")}
+        return Finding(
+            item["account_id"], item["id"], item["camera"], box=json.loads(item["box"]), ended=item["ended"], **times
+        )
+
+    def get_finding(self, account_id: str, finding_id: str) -> Finding | None:
+        key = {"PK": _pk(account_id), "SK": f"FINDING#{finding_id}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        found = self._to_finding(item) if item else None
+        return found if found and found.expires_at > time.time() else None  # TTL deletion is lazy
+
+    def list_findings(self, account_id: str) -> list[Finding]:
+        condition = self._Key("PK").eq(_pk(account_id)) & self._Key("SK").begins_with("FINDING#")
+        kwargs = {"KeyConditionExpression": condition, "ConsistentRead": True, "ScanIndexForward": False}
+        findings: list[Finding] = []
+        while True:
+            page = self.table.query(**kwargs)
+            findings.extend(self._to_finding(i) for i in page["Items"])
+            if "LastEvaluatedKey" not in page:
+                break
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        return [f for f in findings if f.expires_at > time.time()]
+
+    def _query(self, account_id: str, prefix: str) -> list[dict]:
+        condition = self._Key("PK").eq(_pk(account_id)) & self._Key("SK").begins_with(prefix)
+        items, kwargs = [], {"KeyConditionExpression": condition, "ConsistentRead": True}
+        while True:
+            page = self.table.query(**kwargs)
+            items.extend(page["Items"])
+            if "LastEvaluatedKey" not in page:
+                return items
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    @staticmethod
+    def _to_member(item: dict) -> Member:
+        return Member(
+            account_id=item["account_id"],
+            member_id=item["member_id"],
+            name=item["name"],
+            home_name=item["home_name"],
+            cameras=list(item["cameras"]),
+            pictures=bool(item["pictures"]),
+            created_at=int(item["created_at"]),
+            email=item.get("email"),
+            joined_at=int(item["joined_at"]),
+            invite_hash=item.get("invite_hash"),
+            invite_expires=int(item["invite_expires"]),
+            alert_days=int(item["alert_days"]),
+            alert_confirmed=item.get("alert_confirmed"),
+            alert_key=item.get("alert_key"),
+            alert_sent_at=int(item["alert_sent_at"]),
+            alerted={camera: int(ms) for camera, ms in item["alerted"].items()},
+        )
+
+    def add_member(self, member: Member) -> None:
+        self.table.put_item(
+            Item={"PK": _pk(member.account_id), "SK": f"MEMBER#{member.member_id}", **asdict(member)}
+        )
+
+    def get_member(self, account_id: str, member_id: str) -> Member | None:
+        key = {"PK": _pk(account_id), "SK": f"MEMBER#{member_id}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return self._to_member(item) if item else None
+
+    def list_members(self, account_id: str) -> list[Member]:
+        return sorted((self._to_member(i) for i in self._query(account_id, "MEMBER#")), key=_member_order)
+
+    def _change_member(self, account_id: str, member_id: str, changes: dict, condition) -> Member | None:
+        try:
+            item = self.table.update_item(
+                Key={"PK": _pk(account_id), "SK": f"MEMBER#{member_id}"},
+                UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in changes),
+                ExpressionAttributeNames={f"#{k}": k for k in changes},
+                ExpressionAttributeValues={f":{k}": v for k, v in changes.items()},
+                ConditionExpression=condition,
+                ReturnValues="ALL_NEW",
+            )["Attributes"]
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return None
+            raise
+        return self._to_member(item)
+
+    def update_member(self, account_id: str, member_id: str, **changes) -> Member | None:
+        # The condition matters: without it, changing someone who was just removed would add them back.
+        return self._change_member(account_id, member_id, changes, self._Attr("PK").exists())
+
+    def claim_family_alert(self, member: Member, sent_at: int, alerted: dict[str, int]) -> bool:
+        changes = {"alert_sent_at": sent_at, "alerted": alerted}
+        first = self._Attr("alert_sent_at").eq(member.alert_sent_at)
+        return self._change_member(member.account_id, member.member_id, changes, first) is not None
+
+    def accept_invite(self, account_id: str, member_id: str, invite_hash: str) -> Member | None:
+        now = int(time.time())
+        member = self.get_member(account_id, member_id)
+        if member is None:
+            return None
+        changes = {"invite_hash": None, "invite_expires": 0, "joined_at": member.joined_at or now}
+        valid = self._Attr("invite_hash").eq(invite_hash) & self._Attr("invite_expires").gt(now)
+        return self._change_member(account_id, member_id, changes, valid)
+
+    def remove_member(self, account_id: str, member_id: str) -> None:
+        # The member goes first: from then on their sessions are worthless, even if the rest fails.
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"MEMBER#{member_id}"})
+        for item in self._query(account_id, "FSESSION#"):
+            if item["member_id"] == member_id:
+                self.table.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
+
+    def put_family_session(self, account_id: str, member_id: str, token_hash: str, seconds: int) -> None:
+        self.table.put_item(
+            Item={
+                "PK": _pk(account_id),
+                "SK": f"FSESSION#{token_hash}",
+                "member_id": member_id,
+                "ttl": int(time.time()) + seconds,
+            }
+        )
+
+    def family_session_member(self, account_id: str, token_hash: str) -> str | None:
+        key = {"PK": _pk(account_id), "SK": f"FSESSION#{token_hash}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return item["member_id"] if item and int(item["ttl"]) > time.time() else None
+
+    def delete_family_session(self, account_id: str, token_hash: str) -> None:
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"FSESSION#{token_hash}"})
+
+    @staticmethod
+    def _to_task(item: dict) -> Task:
+        return Task(
+            account_id=item["account_id"],
+            finding_id=item["finding_id"],
+            state=item["state"],
+            by=item["by"],
+            at_ms=int(item["at_ms"]),
+            expires_at=int(item["ttl"]),
+            version=int(item["version"]),
+        )
+
+    def get_task(self, account_id: str, finding_id: str) -> Task | None:
+        key = {"PK": _pk(account_id), "SK": f"TASK#{finding_id}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return self._to_task(item) if item else None
+
+    def list_tasks(self, account_id: str) -> list[Task]:
+        return [self._to_task(i) for i in self._query(account_id, "TASK#")]
+
+    def put_task(self, task: Task, expected_version: int) -> bool:
+        item = {"PK": _pk(task.account_id), "SK": f"TASK#{task.finding_id}", **asdict(task)}
+        item["ttl"] = item.pop("expires_at")
+        unchanged = self._Attr("version").eq(expected_version) if expected_version else self._Attr("PK").not_exists()
+        try:
+            self.table.put_item(Item=item, ConditionExpression=unchanged)
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    def count_invite_email(self, account_id: str, day: str) -> int:
+        result = self.table.update_item(
+            Key={"PK": _pk(account_id), "SK": f"INVITES#{day}"},
+            UpdateExpression="ADD #n :one SET #t = :ttl",
+            ExpressionAttributeNames={"#n": "sent", "#t": "ttl"},
+            ExpressionAttributeValues={":one": 1, ":ttl": int(time.time()) + 2 * 24 * 60 * 60},
+            ReturnValues="UPDATED_NEW",
+        )
+        return int(result["Attributes"]["sent"])
+
     def delete_account(self, account_id: str) -> None:
         """Delete every item stored for this Ring account."""
         kwargs = {"KeyConditionExpression": self._Key("PK").eq(_pk(account_id)), "ProjectionExpression": "PK, SK"}
+        kwargs["ConsistentRead"] = True  # so nothing saved a moment ago is missed
         while True:
             page = self.table.query(**kwargs)
             with self.table.batch_writer() as batch:
@@ -358,3 +939,31 @@ class DynamoStore:
             if "LastEvaluatedKey" not in page:
                 return
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    def unlink(self, account_id: str) -> TokenRecord | None:
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": "PENDING"})
+        old = self.table.delete_item(Key={"PK": _pk(account_id), "SK": "TOKEN"}, ReturnValues="ALL_OLD")
+        return self._to_record(old["Attributes"]) if old.get("Attributes") else None
+
+    def put_deletion(self, entry: Deletion) -> None:
+        self.table.put_item(
+            Item={
+                "PK": f"DELETION#{entry.reference}",
+                "SK": "AUDIT",
+                "ttl": entry.requested_at + DELETION_TTL_SECONDS,
+                **asdict(entry),
+            }
+        )
+
+    def get_deletion(self, reference: str) -> Deletion | None:
+        key = {"PK": f"DELETION#{reference}", "SK": "AUDIT"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        if not item:
+            return None
+        return Deletion(
+            reference=item["reference"],
+            account_hash=item["account_hash"],
+            source=item["source"],
+            requested_at=int(item["requested_at"]),
+            completed_at=int(item["completed_at"]),
+        )

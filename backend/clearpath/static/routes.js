@@ -1,14 +1,15 @@
-// The walking-route page: choose a clear picture, mark the route on it, save.
+// The walking-route page: choose a clear picture, mark the route on it, save,
+// and see what ClearPath has found on it since.
 // Corners are kept as shares of the picture's width and height (0 to 1).
-"use strict";
+import { $, api, button, element, imageUrl, say, send, sentence, stage, svgPoints, tag, when } from "./app.js";
+import { routeState } from "./route-state.js";
 
 const TOP_BAND = 0.12; // Ring's watermark; the server uses the same limit
 const MAX_CORNERS = 20;
 const PAGE_SIZE = 12;
 const START_SHAPE = [[0.38, 0.45], [0.62, 0.45], [0.78, 0.92], [0.22, 0.92]];
 
-const $ = (id) => document.getElementById(id);
-const sections = ["loading", "pick", "draw", "saved"];
+const sections = ["loading", "pick", "draw", "clear", "saved"];
 
 let cameras = [];
 let drawing = null; // { camera, takenMs, points, selected }
@@ -22,60 +23,31 @@ function show(name) {
   $(name).querySelector("h1")?.focus();
 }
 
-function say(text, good = false) {
-  const el = $("message");
-  el.textContent = text;
-  el.hidden = !text;
-  el.classList.toggle("good", good);
-  if (text) el.scrollIntoView({ block: "nearest" });
-}
-
-async function api(path, options) {
-  let res;
-  try {
-    res = await fetch(path, options);
-  } catch {
-    throw new Error("ClearPath can't be reached. Check your internet connection and try again.");
-  }
-  if (res.status === 401) {
-    location.reload(); // shows how to sign in
-    return new Promise(() => {});
-  }
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(typeof body.detail === "string" ? body.detail : "Something went wrong. Please try again.");
-  }
-  return body;
-}
-
-const imageUrl = (kind, camera, takenMs) => `/api/${kind}?${new URLSearchParams({ camera, taken_ms: takenMs })}`;
-
-const when = (ms) =>
-  new Date(ms).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-
 const cameraName = (index) => (cameras.length > 1 ? `Camera ${index + 1}` : "Your camera");
-
-function element(tag, props = {}, ...children) {
-  const el = Object.assign(document.createElement(tag), props);
-  el.append(...children);
-  return el;
-}
-
-function button(text, onclick, className = "") {
-  return element("button", { type: "button", className, onclick }, text);
-}
-
-const svgPoints = (points) => points.map(([x, y]) => `${x * 100},${y * 100}`).join(" ");
 
 // ── Step 1: choose a picture ─────────────────────────────────────────────
 
 async function load() {
-  const data = await api("/api/cameras");
-  cameras = data.cameras;
-  $("account").textContent = data.account;
+  ({ cameras } = await api("/api/cameras"));
 }
 
-function showPick(only = null) {
+const PICK = {
+  route: {
+    title: "Choose a clear picture",
+    text: "Pick one where you can see the floor of the walking route, with nothing in the way and nobody in it. ClearPath will compare new pictures with this one.",
+    choose: (camera, takenMs) => startDrawing(camera, takenMs, null),
+  },
+  light: {
+    title: "Choose a clear picture in different light",
+    text: "Pick one with nothing on the route, taken when the floor looks different: a door open, a lamp on, or at night.",
+    choose: (camera, takenMs) => showClear(camera, takenMs),
+  },
+};
+
+function showPick(only = null, purpose = "route") {
+  const { title, text, choose } = PICK[purpose];
+  $("pick-title").textContent = title;
+  $("pick-text").textContent = text;
   const list = $("cameras");
   list.replaceChildren();
   cameras.forEach((camera, index) => {
@@ -90,9 +62,9 @@ function showPick(only = null) {
     let shown = 0;
     const addPictures = () => {
       for (const takenMs of camera.pictures.slice(shown, shown + PAGE_SIZE)) {
-        const label = when(takenMs);
+        const label = sentence(when(takenMs));
         const img = element("img", { alt: "", loading: "lazy", src: imageUrl("picture", camera.id, takenMs) });
-        const tile = button("", () => startDrawing(camera.id, takenMs, null), "picture");
+        const tile = button("", () => choose(camera.id, takenMs), "picture");
         tile.append(img, element("span", {}, label));
         img.onerror = () => tile.remove(); // deleted since the list was loaded
         grid.append(tile);
@@ -108,7 +80,7 @@ function showPick(only = null) {
   $("refresh").onclick = async () => {
     try {
       await load();
-      showPick(only);
+      showPick(only, purpose);
     } catch (error) {
       say(error.message);
     }
@@ -236,14 +208,10 @@ async function save() {
   saveButton.textContent = "Saving…";
   say("");
   try {
-    const route = await api("/api/route", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ camera, taken_ms: takenMs, points, approved: $("approve").checked }),
-    });
+    const route = await send("PUT", "/api/route", { camera, taken_ms: takenMs, points, approved: $("approve").checked });
     cameras.find((c) => c.id === camera).route = route;
     showSaved();
-    say("Your walking route is saved.", true);
+    say("Your walking route is saved.", "");
   } catch (error) {
     say(error.message);
   } finally {
@@ -252,7 +220,136 @@ async function save() {
   }
 }
 
+// ── Another clear picture of the same route ──────────────────────────────
+// Approving a blocked picture makes ClearPath blind to whatever is in it, so this asks what the
+// resident sees, and the easy answer changes nothing.
+
+function showClear(cameraId, takenMs, box = null) {
+  const camera = cameras.find((c) => c.id === cameraId);
+  $("clear-text").textContent = box
+    ? "Look at the floor inside the yellow box. Furniture that has shifted onto the route counts too."
+    : "Look at the floor inside the green shape. Furniture that has shifted onto the route counts too.";
+  $("clear-picture").replaceChildren(
+    stage({
+      src: imageUrl("picture", cameraId, takenMs),
+      alt: "Picture from your camera with the walking route marked in green",
+      route: camera.route.points,
+      box,
+      onerror: () => {
+        $("clear-question").hidden = $("clear-confirm").hidden = true;
+        say("This picture is no longer available. Please choose another one.");
+      },
+    }),
+  );
+  $("clear-question").hidden = false;
+  $("clear-confirm").hidden = true;
+  $("clear-yes").onclick = () => {
+    showSaved();
+    say(
+      box
+        ? "Thanks. ClearPath will keep showing it until the route is clear again."
+        : "Thanks. That picture won't be used. Choose one with nothing on the route.",
+      "",
+    );
+  };
+  $("clear-no").onclick = () => {
+    $("clear-question").hidden = true;
+    $("clear-confirm").hidden = false;
+    $("clear-confirm").scrollIntoView({ block: "nearest" });
+    $("clear-confirm").querySelector("h2").focus({ preventScroll: true });
+  };
+  $("clear-save").disabled = false;
+  $("clear-save").onclick = async () => {
+    $("clear-save").disabled = true;
+    try {
+      camera.route = await send("POST", "/api/clear", { camera: cameraId, taken_ms: takenMs, approved: true });
+      showSaved();
+      say("Saved as a clear picture. If that was a mistake, you can remove it under Clear pictures.", "");
+    } catch (error) {
+      say(error.message);
+      $("clear-save").disabled = false;
+    }
+  };
+  show("clear");
+}
+
+async function removeClear(camera, takenMs) {
+  try {
+    camera.route = await send("POST", "/api/clear/remove", { camera: camera.id, taken_ms: takenMs });
+    showSaved();
+    say("Removed. ClearPath will check the route afresh with the next picture.", "");
+  } catch (error) {
+    say(error.message);
+  }
+}
+
 // ── Step 3: the saved route ──────────────────────────────────────────────
+
+function foundCard(camera, found) {
+  const picture = stage({
+    src: imageUrl("picture", camera.id, found.seen_ms),
+    alt: "Newest picture of the possible obstruction, with a yellow box around it",
+    box: found.box,
+    onerror: () => [picture, wrong].forEach((el) => el.remove()), // deleted after 7 days
+  });
+  const wrong = button("Is this a mistake?", () => showClear(camera.id, found.seen_ms, found.box), "link");
+  return element(
+    "div",
+    { className: "card" },
+    tag("Possible obstruction", "alert", "attention"),
+    picture,
+    element("p", {}, `Here since ${when(found.first_ms)}. Last seen ${when(found.seen_ms)}.`),
+    element("p", { className: "note" }, "Moved it? There's nothing to press. This goes away when your camera next sees the route clear."),
+    wrong,
+  );
+}
+
+/** What ClearPath has found on a camera's route. */
+function statusOf(camera) {
+  const state = routeState(camera);
+  const found = camera.route.status?.obstructions ?? [];
+  if (found.length) {
+    const problem = state.problem
+      ? [element("p", { className: "note attention" }, element("strong", {}, `${state.problem.title}. `), state.problem.text)]
+      : [];
+    return [...problem, ...found.map((one) => foundCard(camera, one))];
+  }
+  const className = state.kind === "problem" ? "note attention" : "note";
+  return [element("p", { className }, element("strong", {}, `${state.title}. `), state.text)];
+}
+
+function clearPictures(camera) {
+  const { route } = camera;
+  const list = element("div", { className: "grid" });
+  for (const takenMs of route.also_clear) {
+    const label = sentence(when(takenMs));
+    const remove = button("Remove", () => removeClear(camera, takenMs), "secondary");
+    remove.setAttribute("aria-label", `Remove the picture from ${label}`);
+    list.append(
+      element(
+        "div",
+        {},
+        stage({ src: imageUrl("reference", camera.id, takenMs), alt: `Clear picture from ${label}`, route: route.points }),
+        element("p", {}, label),
+        remove,
+      ),
+    );
+  }
+  return element(
+    "section",
+    { className: "card" },
+    element("h3", {}, "Clear pictures"),
+    element(
+      "p",
+      {},
+      "The floor can look different when a door opens, a lamp is on or it's night. Show ClearPath a clear picture in each light so it isn't fooled.",
+    ),
+    ...(route.also_clear.length
+      ? [element("p", {}, "You added these. Remove any that show something on the route."), list]
+      : []),
+    element("div", { className: "actions" }, button("Add a clear picture", () => showPick(camera.id, "light"), "secondary")),
+  );
+}
 
 function showSaved() {
   const list = $("routes");
@@ -267,25 +364,46 @@ function showSaved() {
       );
       return;
     }
-    const stage = $("shape").ownerSVGElement.cloneNode(true);
-    stage.querySelector("polygon").removeAttribute("id");
-    stage.querySelector("polygon").setAttribute("points", svgPoints(route.points));
-    const img = element("img", {
-      alt: "Your approved picture with the walking route marked in blue",
-      src: imageUrl("reference", camera.id, route.taken_ms),
-    });
     const adjust = button("Adjust the route", () => startDrawing(camera.id, route.taken_ms, route));
-    img.onerror = () => {
-      adjust.disabled = true;
-      say("The approved picture is missing. Please choose a new one and mark the route again.");
-    };
     list.append(
-      element("div", { className: "stage" }, img, stage),
-      element("p", { className: "hint" }, `Picture taken ${when(route.taken_ms)}`),
-      element("div", { className: "actions" }, adjust, button("Choose a different picture", () => showPick(camera.id), "secondary")),
+      ...statusOf(camera),
+      element("div", { className: "actions" }, checkAgain()),
+      element(
+        "section",
+        { className: "card" },
+        element("h3", {}, "Where people walk"),
+        stage({
+          src: imageUrl("reference", camera.id, route.taken_ms),
+          alt: "Your approved picture with the walking route marked in green",
+          route: route.points,
+          onerror: () => {
+            adjust.disabled = true;
+            say("The approved picture is missing. Please choose a new one and mark the route again.");
+          },
+        }),
+        element("p", { className: "hint" }, `Your clear picture, taken ${when(route.taken_ms)}. If the camera moves, choose a new one.`),
+        element("div", { className: "actions" }, adjust, button("Choose a new picture", () => showPick(camera.id), "secondary")),
+      ),
+      clearPictures(camera),
     );
   });
   show("saved");
+}
+
+function checkAgain() {
+  return button(
+    "Check for updates",
+    async () => {
+      try {
+        await load();
+        showSaved();
+        say("This is the latest.", "");
+      } catch (error) {
+        say(error.message);
+      }
+    },
+    "secondary",
+  );
 }
 
 // ── Start ────────────────────────────────────────────────────────────────
@@ -300,6 +418,7 @@ $("reset").onclick = () => {
 };
 $("approve").onchange = () => ($("save").disabled = !$("approve").checked);
 $("save").onclick = save;
+$("clear-cancel").onclick = showSaved;
 $("back").onclick = () => showPick(drawing.camera);
 
 load()

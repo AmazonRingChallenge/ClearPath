@@ -19,7 +19,7 @@ from clearpath.events import MemoryEventQueue
 from clearpath.images import MemoryImageStore, S3ImageStore, image_key, reference_key
 from clearpath.ring_client import RingClient
 from clearpath.sessions import COOKIE
-from clearpath.store import DynamoStore, MemoryStore, TokenRecord, WalkingRoute
+from clearpath.store import DynamoStore, MemoryStore, RouteWatch, TokenRecord, WalkingRoute, WatchedThing
 from clearpath.walking_routes import route_problem
 from clearpath.worker import handle_event
 
@@ -126,7 +126,7 @@ def test_choose_a_picture_and_save_a_route(home):
 
     assert save(jane, 2000).status_code == 200
     [camera] = jane.get("/api/cameras").json()["cameras"]
-    assert camera["route"] == {"taken_ms": 2000, "points": ROUTE}
+    assert camera["route"] == {"taken_ms": 2000, "points": ROUTE, "also_clear": [], "status": None}
 
 
 def test_approved_picture_outlives_the_original_and_is_replaced(home):
@@ -173,6 +173,81 @@ def test_save_needs_approval_a_real_picture_and_json(home):
 def test_route_shapes(points, problem):
     found = route_problem(points)
     assert found is None if problem is None else problem in found
+
+
+def watch_with_obstruction(store, **changes) -> RouteWatch:
+    [route] = store.list_routes("jane")
+    thing = WatchedThing("bWFzaw==", 2000, 5000, 5000, (1, -2), [0.4, 0.5, 0.6, 0.7], sightings=3, flagged_ms=5000)
+    new = WatchedThing("bWFzaw==", 5000, 5000, 5000, (1, -2), [0.1, 0.5, 0.2, 0.7])
+    watch = RouteWatch("jane", CAMERA, route.version, 5000, 5000, things=[thing, new], version=1)
+    for name, value in changes.items():
+        setattr(watch, name, value)
+    assert store.put_watch(watch, expected_version=0)
+    return watch
+
+
+def test_shows_what_was_found_until_the_route_changes(home):
+    jane = home.link("jane")
+    home.add_picture("jane", 1000)
+    save(jane)
+    watch_with_obstruction(home.store)
+
+    def status():
+        return jane.get("/api/cameras").json()["cameras"][0]["route"]["status"]
+
+    assert status() == {
+        "checked_ms": 5000,
+        "problem": None,
+        "obstructions": [{"box": [0.4, 0.5, 0.6, 0.7], "first_ms": 2000, "seen_ms": 5000, "sightings": 3}],
+        "watching": 1,
+    }
+    save(jane, points=[[0.3, 0.5], *ROUTE[1:]])
+    assert status() is None
+
+
+@pytest.mark.parametrize(("problem", "count", "shown"), [("night", 1, "night"), ("moved", 1, None), ("moved", 2, "moved")])
+def test_says_the_camera_moved_only_after_a_second_picture(home, problem, count, shown):
+    jane = home.link("jane")
+    home.add_picture("jane", 1000)
+    save(jane)
+    watch_with_obstruction(home.store, problem=problem, problem_count=count)
+    assert jane.get("/api/cameras").json()["cameras"][0]["route"]["status"]["problem"] == shown
+
+
+def test_approve_more_clear_pictures(home):
+    jane, bob = home.link("jane"), home.link("bob")
+    for taken_ms in range(1000, 9000, 1000):
+        home.add_picture("jane", taken_ms)
+
+    def clear(taken_ms, browser=jane, **changes):
+        return browser.post("/api/clear", json={"camera": CAMERA, "taken_ms": taken_ms, "approved": True, **changes})
+
+    def references():
+        return sorted(int(k.rpartition("/")[2][:-4]) for k in home.images.images if k.startswith("reference/"))
+
+    assert clear(2000).status_code == 404  # no route yet
+    save(jane, 1000)
+    assert clear(2000, approved=False).status_code == 422
+    assert clear(9999).status_code == 404
+    assert clear(2000, browser=bob).status_code == 404
+    assert clear(2000, browser=home.browser()).status_code == 401
+    form = jane.post("/api/clear", content="{}", headers={"Content-Type": "text/plain"})
+    assert form.status_code == 415
+    assert references() == [1000]
+
+    watch_with_obstruction(home.store)
+    assert clear(2000).status_code == 200
+    assert jane.get("/api/cameras").json()["cameras"][0]["route"]["status"] is None  # what was found is forgotten
+    for taken_ms in (2000, 1000, 3000, 4000, 5000, 6000):
+        assert clear(taken_ms).status_code == 200
+    # The route's own picture stays, plus the newest four.
+    assert home.store.list_routes("jane")[0].also_clear == [3000, 4000, 5000, 6000]
+    assert references() == [1000, 3000, 4000, 5000, 6000]
+
+    save(jane, 1000, points=[[0.3, 0.5], *ROUTE[1:]])  # only the drawing changes
+    assert references() == [1000, 3000, 4000, 5000, 6000]
+    save(jane, 7000)
+    assert references() == [7000] and home.store.list_routes("jane")[0].also_clear == []
 
 
 def test_sign_out_and_removal_end_the_session(home):
@@ -260,7 +335,18 @@ def test_on_aws_through_the_lambda_handler(monkeypatch, caplog):
         route = {"camera": CAMERA, "taken_ms": 1000, "points": ROUTE, "approved": True}
         assert call("PUT", "/api/route", body=route)["statusCode"] == 200
         [camera] = json.loads(call("GET", "/api/cameras")["body"])["cameras"]
-        assert camera == {"id": CAMERA, "pictures": [1000], "route": {"taken_ms": 1000, "points": ROUTE}}
+        assert camera == {"id": CAMERA, "pictures": [1000], "route": {"taken_ms": 1000, "points": ROUTE, "also_clear": [], "status": None}}
+
+        # The worker's findings, and approving another picture.
+        images.put(image_key("jane", CAMERA, 5000), JPEG)
+        watch = watch_with_obstruction(store)
+        assert store.get_watch("jane", CAMERA) == watch
+        assert not store.put_watch(watch, expected_version=0) and store.put_watch(watch, expected_version=1)
+        [camera] = json.loads(call("GET", "/api/cameras")["body"])["cameras"]
+        assert camera["route"]["status"]["obstructions"][0]["seen_ms"] == 5000
+        clear = {"camera": CAMERA, "taken_ms": 5000, "approved": True}
+        assert call("POST", "/api/clear", body=clear)["statusCode"] == 200
+        assert store.list_routes("jane")[0].also_clear == [5000]
 
         old = store.put_route(WalkingRoute("jane", CAMERA, 2000, [(0.5, 0.5)], 1))
         assert old.taken_ms == 1000 and old.points[0] == (0.4, 0.5)

@@ -12,12 +12,16 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .images import ImageStore, image_key
+from .images import ImageStore, camera_id, image_key
 from .ring_client import Image, RelinkRequired, RingClient, RingError
 from .store import Store
 from .tokens import get_valid_auth
+
+if TYPE_CHECKING:
+    from .alerts import ObstructionAlerts
+    from .obstructions import ObstructionFinder
 
 log = logging.getLogger(__name__)
 
@@ -56,12 +60,16 @@ class ImageCapture:
         images: ImageStore | None,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.time,
+        finder: ObstructionFinder | None = None,
+        alerts: ObstructionAlerts | None = None,
     ) -> None:
         self.store = store
         self.ring = ring
         self.images = images
         self.sleep = sleep
         self.now = now
+        self.finder = finder
+        self.alerts = alerts
 
     def after_motion(
         self,
@@ -117,7 +125,20 @@ class ImageCapture:
             return None
         key = image_key(account_id, device_id, taken_ms, component_id)
         self.images.put(key, image.content)
+        if self.store.get_linked(account_id) is None:
+            # Everything was deleted while this was saving, so delete this one too.
+            self.images.delete_account(account_id)
+            log.info("image discarded: the account is no longer linked", extra=ids)
+            return None
         log.info("image captured", extra={**details, "key": key})
+        if self.finder:
+            try:
+                watch = self.finder.check(account_id, camera_id(device_id, component_id), taken_ms, image.content)
+                if watch and self.alerts:
+                    self.alerts.after_check(watch)
+            except Exception:
+                # The picture is saved. Raising would only make the queue fetch it again.
+                log.exception("route check failed", extra=ids)
         return key
 
     def _fetch(

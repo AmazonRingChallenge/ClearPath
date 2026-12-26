@@ -1,12 +1,12 @@
 """ClearPath HTTP API (FastAPI).
 
 Routes that the Ring Developer Portal points at:
-  GET  /                 App Homepage URL
+  GET  /                 App Homepage URL (home.py)
   GET  /ring/link        Account Link URL (Ring redirects the resident here with nonce + time)
   POST /ring/link        the resident confirms on our page; we finish the link with Ring
   POST /oauth/token      Token Exchange URL (Ring posts the one-time authorization code)
   POST /webhooks/ring    Webhook URL (signed events)
-The page for choosing a picture and drawing the walking route is in walking_routes.py.
+The other pages are in home.py, walking_routes.py, account.py and family_pages.py, and their shared look in pages.py.
 GET on /oauth/token and /webhooks/ring answers the portal's reachability probe.
 """
 
@@ -23,14 +23,17 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from . import account, family_pages, home, walking_routes
+from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
+from .emails import EmailSender
 from .events import EventQueue
 from .images import ImageStore
+from .pages import NAV, icon, render, static_files
 from .ring_client import RingAuth, RingClient, RingError
 from .sessions import sign_in
 from .store import Store, TokenRecord
-from .walking_routes import create_router, static_files
 
 log = logging.getLogger(__name__)
 
@@ -42,55 +45,33 @@ class Deps:
     ring: RingClient
     creds: RingCredentials
     images: ImageStore | None = None
+    emails: EmailSender | None = None  # None when email isn't set up
+    base_url: str | None = None  # for links in emails
 
 
 # ── Pages ───────────────────────────────────────────────────────────────────
 
-_PAGE = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · ClearPath</title>
-<style>
- body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1.25rem;
- line-height:1.6;color:#1b1f24;font-size:1.125rem}}
- h1{{font-size:1.75rem;line-height:1.25}} .muted{{color:#57606a;font-size:1rem}}
- button,.button{{display:inline-block;text-decoration:none;font-size:1.125rem;padding:.75rem 1.5rem;border-radius:.5rem;border:0;background:#1f6feb;color:#fff;cursor:pointer}}
- button:focus-visible,.button:focus-visible{{outline:3px solid #0b3d91;outline-offset:2px}}
-</style></head><body><main>{body}</main></body></html>"""
+def message(heading: str, text: str) -> str:
+    return f"""<div class="hero"><img src="/static/scene-waiting.svg" alt="">
+<div><h1>{heading}</h1><p>{text}</p></div></div>"""
 
 
-def page(title: str, body: str, status: int = 200) -> HTMLResponse:
-    return HTMLResponse(_PAGE.format(title=html.escape(title), body=body), status_code=status)
-
-
-HOME_BODY = """
-<h1>ClearPath</h1>
-<p>ClearPath uses the Ring camera you already have to spot things that may be left
-blocking a walking route at home, such as a box or a laundry basket, and lets the
-people you choose help clear them.</p>
-<p>ClearPath watches the room, not the person. It does not recognise faces or identify anyone.</p>
-<p class="muted">ClearPath is not a medical device and does not prevent falls. It points out
-possible obstructions so they can be checked.</p>
-<p><a href="/routes">Set up your walking route</a></p>
-<p class="muted">To connect or disconnect ClearPath, use the Ring app.</p>
-"""
-
-EXPIRED_BODY = """
-<h1>This link has expired</h1>
-<p>For your security, connection links only work for a few minutes.
-Please open ClearPath in the Ring app and choose Connect again.</p>
-"""
+EXPIRED_BODY = message(
+    "This link has expired",
+    "For your security, connection links only work for a few minutes. "
+    "Please open ClearPath in the Ring app and choose Connect again.",
+)
 
 
 def create_app(deps: Deps) -> FastAPI:
     app = FastAPI(title="ClearPath", docs_url=None, redoc_url=None, openapi_url=None)
     signing_key = deps.creds.hmac_signing_key
-    app.include_router(create_router(deps.store, deps.images))
+    app.include_router(home.create_router(deps.store))
+    app.include_router(walking_routes.create_router(deps.store, deps.images))
+    app.include_router(create_alert_router(deps.store, deps.emails, deps.base_url))
+    app.include_router(family_pages.create_router(deps.store, deps.images, deps.emails, deps.base_url))
+    app.include_router(account.create_router(deps.store, deps.images, deps.queue, deps.ring))
     app.mount("/static", static_files)
-
-    @app.get("/", response_class=HTMLResponse)
-    def homepage() -> HTMLResponse:
-        return page("Home", HOME_BODY)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -135,39 +116,41 @@ def create_app(deps: Deps) -> FastAPI:
     @app.get("/ring/link", response_class=HTMLResponse)
     def link_page(nonce: str | None = None, time: str | None = None) -> HTMLResponse:
         if not nonce or not time:
-            return page("Link incomplete", "<h1>Something is missing</h1><p>Please start again from the Ring app.</p>", 400)
+            body = message("Something is missing", "Please start again from the Ring app.")
+            return render("Link incomplete", body, status=400)
         if not is_fresh_link_time(time):
-            return page("Link expired", EXPIRED_BODY, 400)
+            return render("Link expired", EXPIRED_BODY, status=400)
         # Affirmative opt-in: nothing is linked until the resident presses Connect.
         body = f"""
 <h1>Connect ClearPath to your Ring camera</h1>
-<p>If you connect, ClearPath will:</p>
-<ul>
- <li>look at still images your Ring camera has already captured, only in the walking routes you mark;</li>
- <li>tell the people you choose when something may be blocking a route.</li>
-</ul>
-<p>ClearPath does not recognise faces, identify people or sell your data. You can disconnect
-at any time in the Ring app, and ClearPath then deletes your data.</p>
-<form method="post" action="/ring/link">
- <input type="hidden" name="nonce" value="{html.escape(nonce)}">
- <input type="hidden" name="time" value="{html.escape(time)}">
- <button type="submit">Connect ClearPath</button>
-</form>
-<p class="muted">ClearPath is not a medical device and does not prevent falls.</p>
+<section class="card">
+ <h2>If you connect, ClearPath will</h2>
+ <ul class="ticks">
+  <li>{icon("check")}<span>look at still images your Ring camera has already captured, only in the walking routes you mark</span></li>
+  <li>{icon("check")}<span>tell the people you choose when something may be blocking a route</span></li>
+ </ul>
+ <p>ClearPath does not recognise faces, identify people or sell your data. You can disconnect
+ at any time in the Ring app, or delete your account in ClearPath. Either way, your data is deleted.</p>
+ <form method="post" action="/ring/link">
+  <input type="hidden" name="nonce" value="{html.escape(nonce)}">
+  <input type="hidden" name="time" value="{html.escape(time)}">
+  <div class="actions"><button type="submit">Connect ClearPath</button></div>
+ </form>
+</section>
 """
-        return page("Connect", body)
+        return render("Connect", body)
 
     @app.post("/ring/link", response_class=HTMLResponse)
     def link_confirm(nonce: str = Form(default=""), time: str = Form(default="")) -> HTMLResponse:
         if not nonce or not time or not is_fresh_link_time(time):
-            return page("Link expired", EXPIRED_BODY, 400)
+            return render("Link expired", EXPIRED_BODY, status=400)
         matched = next(
             (r for r in deps.store.list_pending() if nonce_matches(nonce, time, r.account_id, signing_key)),
             None,
         )
         if matched is None:
             # Expired (pending tokens live 15 minutes), already completed, or never arrived.
-            return page("Link not found", EXPIRED_BODY, 404)
+            return render("Link not found", EXPIRED_BODY, status=404)
         try:
             auth = RingAuth.for_account(matched.access_token, matched.account_id)
             deps.ring.complete_app_integration(auth, matched.account_identifier, nonce)
@@ -175,23 +158,19 @@ at any time in the Ring app, and ClearPath then deletes your data.</p>
                 raise RuntimeError("pending link disappeared before it could be saved")
         except Exception:
             log.exception("account linking failed", extra={"account_id": matched.account_id})
-            return page(
-                "Could not connect",
-                "<h1>We couldn't finish connecting</h1><p>Please try again from the Ring app in a few minutes.</p>",
-                502,
-            )
+            body = message("We couldn't finish connecting", "Please try again from the Ring app in a few minutes.")
+            return render("Could not connect", body, status=502)
         log.info("account linked", extra={"account_id": matched.account_id})
-        response = page(
-            "Connected",
-            f"""
-<h1>ClearPath is connected</h1>
+        body = f"""
+<div class="hero"><img src="/static/scene-clear.svg" alt="">
+<div><h1>ClearPath is connected</h1>
 <p>Connected as {html.escape(matched.account_identifier)}.</p>
-<p>Next, choose a clear picture from your camera and draw the walking route on it.</p>
-<p><a class="button" href="/routes">Set up your walking route</a></p>
-<p class="muted">You're signed in to ClearPath in this browser. If other people use this device,
-sign out when you're done.</p>
-""",
-        )
+<p>Next, choose a clear picture from your camera and mark the walking route on it.</p>
+<div class="actions"><a class="button" href="/routes">Set up your walking route</a></div></div></div>
+<p class="hint">You're signed in to ClearPath in this browser. If other people use this device,
+you can sign out in Settings when you're done.</p>
+"""
+        response = render("Connected", body, nav=NAV)
         # The nonce proved which Ring account this is, so no password is needed.
         sign_in(deps.store, response, matched.account_id)
         return response

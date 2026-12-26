@@ -12,8 +12,10 @@ import json
 import logging
 from functools import lru_cache
 
+from .alerts import ObstructionAlerts
 from .capture import ImageCapture, ImageNotReady
 from .config import load_ring_credentials, load_settings
+from .emails import EmailSender, make_email_sender
 from .events import SqsEventQueue
 from .images import S3ImageStore
 from .logs import setup_logging
@@ -55,8 +57,26 @@ def _images() -> S3ImageStore | None:
 
 
 @lru_cache(maxsize=1)
+def _emails() -> EmailSender | None:
+    return make_email_sender(load_settings())
+
+
+@lru_cache(maxsize=1)
 def _capture() -> ImageCapture:
-    return ImageCapture(_store(), _ring(), _images())
+    images = _images()
+    if images is None:
+        return ImageCapture(_store(), _ring(), None)
+    # Imported here because numpy is slow to load and only the worker needs it.
+    from .obstructions import ObstructionFinder
+
+    emails, base_url = _emails(), load_settings().base_url
+    return ImageCapture(
+        _store(),
+        _ring(),
+        images,
+        finder=ObstructionFinder(_store(), images),
+        alerts=ObstructionAlerts(_store(), emails, base_url) if emails and base_url else None,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -74,6 +94,8 @@ def _api():
         ring=_ring(),
         creds=load_ring_credentials(),
         images=_images(),
+        emails=_emails(),
+        base_url=settings.base_url,
     )
     return Mangum(create_app(deps), lifespan="off")
 

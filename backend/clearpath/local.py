@@ -5,7 +5,7 @@ the deployed HTTPS URLs, because Ring won't call back to localhost.
 
 To try the walking-route page without Ring or AWS, point CLEARPATH_SAMPLE_PICTURES
 at a folder of .jpg files and open http://localhost:8000/local/sign-in. That
-address exists only here, never in the deployed app.
+address exists only here, never in the deployed app. Emails are printed, not sent.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from fastapi.responses import RedirectResponse
 
 from .app import Deps, create_app
 from .config import RingCredentials, load_ring_credentials, load_settings
+from .emails import Email, MemoryEmailSender
 from .events import MemoryEventQueue
 from .images import MemoryImageStore, image_key
 from .ring_client import RingClient
@@ -27,6 +28,12 @@ from .sessions import sign_in
 from .store import MemoryStore, TokenRecord
 
 SAMPLE_ACCOUNT = "sample-account"
+
+
+class PrintingEmailSender(MemoryEmailSender):
+    def send(self, email: Email) -> bool:
+        print(f"\n--- Email to {email.to}: {email.subject}\n{email.text}---\n", flush=True)
+        return super().send(email)
 
 
 def create_local_app(sample_pictures: str | None) -> FastAPI:
@@ -39,6 +46,8 @@ def create_local_app(sample_pictures: str | None) -> FastAPI:
             ring=RingClient(creds.client_id, creds.client_secret, load_settings().user_agent),
             creds=creds,
             images=images,
+            emails=PrintingEmailSender(),
+            base_url=f"http://localhost:{os.environ.get('PORT', '8000')}",
         )
     )
     if sample_pictures:

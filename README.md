@@ -8,7 +8,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 
 | Path | What's inside |
 |---|---|
-| `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh, image capture, the walking-route page |
+| `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh, image capture, the resident's pages, obstruction detection |
 | `backend/tests/` | pytest suite (Ring is mocked; DynamoDB is mocked with moto) |
 | `infra/` | AWS CDK (Python): HTTP API, Lambdas, DynamoDB, SQS, Secrets Manager, daily refresh |
 | `scripts/ring_images.py` | Lists devices and saves the latest image from each camera |
@@ -18,7 +18,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 
 ```
 Ring ──HTTPS──> API Gateway (HTTP API) ──> Api Lambda (FastAPI)
-                                             ├─ DynamoDB: tokens, sign-ins, walking routes, webhook de-dupe, refresh locks
+                                             ├─ DynamoDB: tokens, sign-ins, walking routes, what is new on them, 30 days of history, webhook de-dupe, refresh locks
                                              ├─ S3 (read pictures, keep approved ones)
                                              └─ SQS events ──> Worker Lambda ──> S3 (camera images, 7 days)
 EventBridge (daily) ──> Refresh Lambda (keeps refresh tokens from expiring)
@@ -48,7 +48,7 @@ Access tokens last about 4 hours, refresh tokens about 30 days, and **refresh to
 
 ### Webhooks
 
-`POST /webhooks/ring` verifies `X-Signature` (HMAC-SHA256 over the raw body bytes, constant-time compare), de-duplicates on `meta.request_id` with a conditional write, puts the event on SQS and answers 200. If enqueueing fails it clears the de-dupe marker and answers 503 so Ring retries. The worker handles `app_integration_removed` by deleting everything stored for that account. `motion_detected` starts image capture (below).
+`POST /webhooks/ring` verifies `X-Signature` (HMAC-SHA256 over the raw body bytes, constant-time compare), de-duplicates on `meta.request_id` with a conditional write, puts the event on SQS and answers 200. If enqueueing fails it clears the de-dupe marker and answers 503 so Ring retries. The worker handles `app_integration_removed` by deleting everything stored for that account (see Account deletion). `motion_detected` starts image capture (below).
 
 ### Image capture
 
@@ -58,15 +58,96 @@ Images are saved to the private bucket named by `CLEARPATH_IMAGES_BUCKET`, as `i
 
 ### Sign-in
 
-There is no password. Finishing account linking proves which Ring account the resident has, so it also signs them in on that browser (Ring calls this passwordless linking). The cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, lasts 90 days from the last visit to `/routes`, and only a hash of its token is stored (`sessions.py`). Removing ClearPath in the Ring app signs every browser out.
+There is no password. Finishing account linking proves which Ring account the resident has, so it also signs them in on that browser (Ring calls this passwordless linking). The cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, lasts 90 days from the last visit to one of the main pages, and only a hash of its token is stored (`sessions.py`). Removing ClearPath in the Ring app signs every browser out.
+
+### Pages
+
+| Address | What it shows |
+|---|---|
+| `/` | How the route is now and what needs attention. Signed out: what ClearPath is |
+| `/routes` | The walking route: mark it, see what's on it, manage clear pictures |
+| `/history` | What was flagged each day, when, and when it cleared |
+| `/settings` | Links to the other settings pages, the account, signing out |
+
+They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The font (Figtree, SIL Open Font License) is served from here, so no page contacts another site. `effects.js` adds the light under the cursor and the bubbles on a press; pages work without it, and it stays still for people who ask their device for less motion.
+
+### Family access
+
+Ring doesn't let shared users connect apps, so people the resident invites sign in without Ring (`family.py`, `family_pages.py`).
+
+1. On `/family` the resident types a name, chooses the cameras (when there is more than one) and whether the person sees pictures, and gets a link. If email is set up and they typed an address, ClearPath also emails it, up to 20 a day per account.
+2. The link works once, within 7 days. Its secret comes after the `#`, which browsers don't send, so it isn't in server logs and a link preview can't use it up. The person presses **Join** and that browser stays signed in for 90 days from the last visit.
+3. Another device needs another link from the resident. Making a new link stops the previous unused one.
+
+What keeps the two kinds of sign-in apart:
+
+- Family has its own cookie (`__Host-clearpath-family`) and its own addresses, `/shared` and `/api/shared`. The resident's pages accept only the resident's cookie.
+- Family requests name a finding, never an account or camera. The only picture they can get is the newest one of a current finding, on a camera shared with them, if pictures are on.
+- Every request reads the member again, so removing someone or changing what they see works from their next click. Removing ClearPath in Ring signs everyone out.
+- Only hashes of links and cookies are stored. The name, and the email address if given, are deleted when the person is removed or leaves.
+
+**Tasks.** Anyone with access can say they're taking care of a finding, or mark it as moved (`TASK#<finding id>`). That never closes the finding: only a picture that shows the route clear does. If a later picture still shows the thing, it's open again. The home page shows the same status to the resident once someone has joined.
+
+**Email alerts for family** are off until the person turns them on at the bottom of `/shared` and confirms their address from an email. Each person has their own limit (daily or weekly) and their own record of what they were told (`alerts.tell_family`). It doesn't depend on whether the resident gets alerts. The emails hold no picture, and their links can only confirm or stop the emails, never sign anyone in.
 
 ### Walking routes
 
-`/routes` is where the resident picks a saved picture, confirms it shows the route clear, and marks the route on it (`walking_routes.py`, `static/`). Every request needs a sign-in, the account comes only from that sign-in, and pictures pass through the API rather than S3 links.
+`/routes` is where the resident picks a saved picture, confirms it shows the route clear, and marks the route on it (`walking_routes.py`, `routes.js`). Every request needs a sign-in, the account comes only from that sign-in, and pictures pass through the API rather than S3 links.
 
 - The approved picture is copied to `reference/<account>/<camera>/<time taken in ms>.jpg`, which the 7-day rule must not cover. If the bucket's rule would delete it, the Api Lambda logs an error saying so.
 - The route is stored as a polygon of 3 to 20 corners. Each corner is a share (0 to 1) of the picture's width and height. The top 12% is off limits because Ring's watermark covers its corners.
 - Each camera has one route. Saving again replaces the route and deletes the picture it used if that changed.
+- The resident can approve up to 4 more clear pictures of the same route (`POST /api/clear`), for light that makes the floor look different: a door open, a lamp on, night vision. This also dismisses a false alarm. Approving a blocked picture would hide the thing in it, so the page asks what they see first, and `POST /api/clear/remove` takes an approval back.
+
+### Obstruction detection
+
+After a picture is saved, the worker compares it with the approved ones and remembers what is new on the route. It all runs in the worker with numpy and Pillow: no picture goes to another service, nothing is learned from pictures, and nothing looks for people or faces.
+
+**One picture** (`detection.py`). The two pictures are lined up, in case the camera was nudged. Then it looks for hard edges, in brightness or colour, that no approved picture has. Groups of them count if they are at least 12% as wide as the route at that spot. They don't count if the floor's own pattern and colour still show through, which means a shadow or a patch of light. A picture that is too dark, in night vision without an approved night picture, or from a different view isn't compared, and changes nothing.
+
+**Over time** (`obstructions.py`). Pictures only arrive with motion, seconds or hours apart, and often with a person in them. Something becomes a *possible obstruction* when the same spot looks the same in 3 pictures at least a minute apart that span at least 10 minutes. Someone passing by looks different each time. It goes away when the spot looks like an approved picture again. If someone is in front of it, nothing changes.
+
+The findings are kept per route in DynamoDB (`WATCH#<camera>`): the spots and times, no pictures. They start again when the route or its approved pictures change. `/routes` shows them. `route checked`, `possible obstruction found` and `possible obstruction gone` appear in the worker's logs.
+
+**History.** Each possible obstruction is also saved on its own (`FINDING#<id>`, `store.Finding`): the spot and the times it was first seen, flagged, last seen and ended. It ends when a picture shows the route clear, when the resident says nothing was there, or when the route or its clear pictures change. It's deleted 30 days after that (`FINDING_DAYS`), through the table's `ttl`.
+
+Limits to know about:
+
+- Things nearly the same colour as the floor, or in strong glare, can be missed.
+- A big change in light can look like something new until a clear picture in that light is approved.
+- In a quiet hallway it can take hours to get 3 pictures.
+- It says that something is there, not what it is.
+
+### Email alerts
+
+When something becomes a possible obstruction, the worker emails the resident (`alerts.py`). Sending is in `emails.py`, through Amazon SES, and knows nothing about alerts, so other features can use it. Two variables turn it on, on both the Api and Worker Lambdas; without them the page says email isn't set up:
+
+- `CLEARPATH_EMAIL_FROM`: an address or domain verified in SES
+- `CLEARPATH_BASE_URL`: where people open ClearPath, for links
+
+How it behaves:
+
+- **Each thing is reported once**, and at most one alert a day or a week goes out, as the resident chooses. One a day is the most [Ring's design guide](https://developer.amazon.com/docs/ring/ux-design-guide.html) allows. Something found during the wait is reported afterwards if a new picture still shows it.
+- **No picture in the email.** It would outlive the 7-day deletion and account deletion. The button opens the home page instead.
+- **The address is confirmed with a code** typed into the signed-in browser, so a mistyped address gives a stranger nothing.
+- **Signing in on another device:** the button in an alert offers to email a code to the confirmed address (15 minutes, 5 tries). The link alone never shows a picture, because emails get forwarded.
+- **Unsubscribing** works without signing in, from the link in the email or the mail app's own button, with "once a week" offered too.
+
+In the SES sandbox, only addresses verified in the SES console can receive email, up to 200 a day. Sending to anyone else needs [production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html).
+
+### Account deletion
+
+Ring requires deletion inside the app that covers every copy, a confirmation for the user, and an audit log of requests ([content policy 4.1.3](https://developer.amazon.com/docs/ring/content-policy.html)). There are two ways in, and both run `deletion.py`:
+
+- **In ClearPath**: `/account/delete` lists what goes, and the resident ticks a box and presses Delete. They land on `/account/deleted`, which shows when it finished and a reference such as `CP-1A2B3C4D5E6F`.
+- **In the Ring app**: removing ClearPath there sends `app_integration_removed`, and the worker deletes the same things.
+
+What happens, in order: the tokens are deleted, then every picture under `images/<account>/` and `reference/<account>/`, then every DynamoDB item under `ACCOUNT#<account>`. **Anything new that is stored about a person has to live in one of those places**, or be added to `delete_account` in `store.py` or `images.py`. A message goes on the queue before anything is deleted, so if the API is cut off, the worker finishes about a minute later.
+
+- **The resident still has to remove ClearPath in Ring.** With one-way account linking, Ring answers 403 when an app tries to remove itself. We ask Ring to pause the connection, and the confirmation page links to the resident's apps in Ring.
+- **Audit log**: `DELETION#<reference>` items in the table, kept for 2 years, with the dates, where the request came from, and a SHA-256 hash of the account id. To check whether an account was deleted, hash its id and look for it.
+- **Backups**: production keeps 7 days of point-in-time recovery, so deleted data is gone from backups after a week. After restoring a backup, delete every account whose hash is in the audit log again. Never turn on versioning for the images bucket: deleted pictures would stay as old versions.
+- **Logs and failed events** mention account and device ids. Keep every Lambda log group at 30 days or less (the CDK stack does; groups made by the console never expire). The dead-letter queue keeps events for 14 days.
 
 ## Local development
 
@@ -133,5 +214,5 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
 - **Signing in on a second device means linking again.** Ring allows one link per account, so the resident has to remove ClearPath, which deletes their route, and connect again. Add another way to sign in, such as an emailed link, before launch.
-- **Not built yet:** obstruction detection, caregivers, and in-app account deletion.
+- **Not built yet:** naming the object.
 - **Custom domain**: staging uses the `execute-api` URL. Add a domain before certification so the URLs don't change between stacks.

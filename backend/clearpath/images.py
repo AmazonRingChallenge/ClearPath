@@ -34,7 +34,7 @@ def reference_key(account_id: str, camera: str, taken_ms: int) -> str:
 
 
 def picture_key(account_id: str, camera: str, taken_ms: int) -> str:
-    """`camera` is the part of the key that image_key builds from the device and component ids."""
+    """`camera` is what camera_id builds from the device and component ids."""
     return f"{account_prefix(account_id)}{camera}/{taken_ms}.jpg"
 
 
@@ -48,12 +48,16 @@ def _parse_pictures(account_id: str, keys: list[str]) -> list[tuple[str, int]]:
     return pictures
 
 
-def image_key(account_id: str, device_id: str, taken_ms: int, component_id: str | None = None) -> str:
-    """Built from when the image was taken, so saving the same image twice overwrites it."""
+def camera_id(device_id: str, component_id: str | None = None) -> str:
     camera = quote(device_id, safe="")
     if component_id is not None:
         camera += f"/{quote(component_id, safe='')}"
-    return picture_key(account_id, camera, taken_ms)
+    return camera
+
+
+def image_key(account_id: str, device_id: str, taken_ms: int, component_id: str | None = None) -> str:
+    """Built from when the image was taken, so saving the same image twice overwrites it."""
+    return picture_key(account_id, camera_id(device_id, component_id), taken_ms)
 
 
 class ImageStore(Protocol):
