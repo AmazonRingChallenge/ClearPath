@@ -13,7 +13,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scroll-padding: 1rem 0 6rem; }
 body {
   margin: 0; color: var(--ink); background: var(--page);
   font: 500 1.125rem/1.55 Nunito, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -60,9 +60,7 @@ button, .button {
   font: inherit; font-weight: 700; line-height: 1.25; text-align: center; text-decoration: none; cursor: pointer;
   border: 2px solid var(--green); border-radius: 1.75rem; background: var(--green); color: #fff;
 }
-:is(button, .button):hover { background: var(--green-dark); border-color: var(--green-dark); }
 :is(button, .button).secondary { background: var(--card); color: var(--green-dark); border-color: var(--field); }
-:is(button, .button).secondary:hover { background: var(--green-soft); border-color: var(--green); }
 :is(button, .button).danger { background: var(--red); border-color: var(--red); }
 button.link { min-height: 3rem; padding: 0 .25rem; border: 0; background: none; color: var(--green-dark); text-decoration: underline; text-underline-offset: .2em; }
 button:disabled { background: #e5ece8; border-color: #e5ece8; color: #596a63; cursor: not-allowed; }
@@ -79,11 +77,11 @@ button:disabled { background: #e5ece8; border-color: #e5ece8; color: #596a63; cu
 .note.bad { background: var(--red-soft); color: var(--red); }
 .tag { display: inline-flex; align-items: center; gap: .375rem; padding: .125rem .75rem .125rem .5rem; border-radius: 1rem; background: var(--green-soft); color: var(--green-dark); font-size: 1rem; font-weight: 700; }
 .tag .icon { width: 1.25rem; height: 1.25rem; }
+.tag + h3 { margin-top: .75rem; }
 .tag.attention { background: var(--amber-soft); color: var(--amber); }
 .rows { list-style: none; margin: 0 0 1rem; padding: 0; border-radius: var(--round); background: var(--card); box-shadow: var(--shadow); overflow: hidden; }
 .rows > li + li { border-top: 1px solid var(--line); }
 .row { display: flex; align-items: center; gap: 1rem; width: 100%; min-height: 4.5rem; padding: .875rem 1.25rem; color: var(--ink); text-decoration: none; }
-a.row:hover { background: var(--green-soft); }
 .row > span { flex: 1; min-width: 0; color: var(--muted); font-size: 1rem; }
 .row strong { display: block; color: var(--ink); font-size: 1.125rem; }
 .row > .icon { color: var(--green); }
@@ -118,7 +116,7 @@ legend { margin-bottom: .5rem; padding: 0; font-weight: 700; }
 
 /* ── The big answer at the top of a page ── */
 .hero { margin: 0 0 1rem; border-radius: 1.75rem; overflow: hidden; background: var(--card); box-shadow: var(--shadow); }
-.hero > img { display: block; width: 100%; height: auto; aspect-ratio: 320 / 170; object-fit: cover; object-position: bottom; background: var(--green-soft); }
+.hero > img { display: block; width: 100%; height: auto; aspect-ratio: 320 / 200; object-fit: cover; object-position: bottom; background: var(--green-soft); }
 .hero > div { padding: 1.25rem 1.25rem 1.5rem; }
 .hero h1 { margin-top: 0; }
 .hero p:last-child, .hero .actions:last-child { margin-bottom: 0; }
@@ -131,7 +129,6 @@ legend { margin-bottom: .5rem; padding: 0; font-weight: 700; }
 /* ── Camera pictures ── */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }
 .picture { display: block; padding: 0; overflow: hidden; text-align: left; border-radius: var(--round); background: var(--card); color: var(--ink); border-color: var(--line); }
-.picture:hover { border-color: var(--green); background: var(--green-soft); }
 .picture img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #dfe9e4; }
 .picture span { display: block; padding: .75rem 1rem; }
 .stage { position: relative; overflow: hidden; margin: 1rem 0; border-radius: 1rem; background: #dfe9e4; user-select: none; -webkit-user-select: none; }
@@ -151,7 +148,6 @@ legend { margin-bottom: .5rem; padding: 0; font-weight: 700; }
   position: absolute; width: 3rem; height: 3rem; min-height: 0; padding: 0; margin: -1.5rem 0 0 -1.5rem;
   border: 0; border-radius: 50%; background: none; touch-action: none;
 }
-:is(.corner, .plus):hover { background: none; }
 .corner { z-index: 2; cursor: grab; }
 .corner::before {
   content: ""; position: absolute; inset: .625rem; border-radius: 50%;
@@ -164,3 +160,12 @@ legend { margin-bottom: .5rem; padding: 0; font-weight: 700; }
   box-shadow: 0 0 0 1px rgb(0 0 0 / .45);
 }
 .plus::before { content: "+"; position: absolute; inset: .8125rem; }
+
+/* Only with a mouse: on touch screens these would stick after a tap. */
+@media (hover: hover) {
+  :is(button, .button):hover { background: var(--green-dark); border-color: var(--green-dark); }
+  :is(button, .button).secondary:hover { background: var(--green-soft); border-color: var(--green); }
+  a.row:hover { background: var(--green-soft); }
+  .picture:hover { border-color: var(--green); background: var(--green-soft); }
+  :is(.corner, .plus):hover { background: none; }
+}

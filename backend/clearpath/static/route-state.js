@@ -1,5 +1,5 @@
 // What ClearPath knows about a camera's route, in words. Used by the home and route pages.
-import { sentence, when } from "./app.js";
+import { when } from "./app.js";
 
 const DAY = 86_400_000;
 
@@ -46,7 +46,7 @@ export function routeState(camera) {
     return {
       kind: "waiting",
       title: "No new pictures lately",
-      text: `${sentence(when(status.checked_ms))}, nothing was flagged. ClearPath checks again when your camera sees motion.`,
+      text: `Nothing was flagged when ClearPath last checked, ${when(status.checked_ms)}. It checks again when your camera sees motion.`,
     };
   }
   const watching = status.watching

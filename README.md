@@ -8,7 +8,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 
 | Path | What's inside |
 |---|---|
-| `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh, image capture, the walking-route page, obstruction detection |
+| `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh, image capture, the resident's pages, obstruction detection |
 | `backend/tests/` | pytest suite (Ring is mocked; DynamoDB is mocked with moto) |
 | `infra/` | AWS CDK (Python): HTTP API, Lambdas, DynamoDB, SQS, Secrets Manager, daily refresh |
 | `scripts/ring_images.py` | Lists devices and saves the latest image from each camera |
@@ -18,7 +18,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 
 ```
 Ring ──HTTPS──> API Gateway (HTTP API) ──> Api Lambda (FastAPI)
-                                             ├─ DynamoDB: tokens, sign-ins, walking routes, what is new on them, webhook de-dupe, refresh locks
+                                             ├─ DynamoDB: tokens, sign-ins, walking routes, what is new on them, 30 days of history, webhook de-dupe, refresh locks
                                              ├─ S3 (read pictures, keep approved ones)
                                              └─ SQS events ──> Worker Lambda ──> S3 (camera images, 7 days)
 EventBridge (daily) ──> Refresh Lambda (keeps refresh tokens from expiring)
@@ -58,16 +58,27 @@ Images are saved to the private bucket named by `CLEARPATH_IMAGES_BUCKET`, as `i
 
 ### Sign-in
 
-There is no password. Finishing account linking proves which Ring account the resident has, so it also signs them in on that browser (Ring calls this passwordless linking). The cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, lasts 90 days from the last visit to `/routes`, and only a hash of its token is stored (`sessions.py`). Removing ClearPath in the Ring app signs every browser out.
+There is no password. Finishing account linking proves which Ring account the resident has, so it also signs them in on that browser (Ring calls this passwordless linking). The cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, lasts 90 days from the last visit to one of the main pages, and only a hash of its token is stored (`sessions.py`). Removing ClearPath in the Ring app signs every browser out.
+
+### Pages
+
+| Address | What it shows |
+|---|---|
+| `/` | How the route is now and what needs attention. Signed out: what ClearPath is |
+| `/routes` | The walking route: mark it, see what's on it, manage clear pictures |
+| `/history` | What was flagged each day, when, and when it cleared |
+| `/settings` | Links to the other settings pages, the account, signing out |
+
+They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The font (Nunito, SIL Open Font License) is served from here, so no page contacts another site.
 
 ### Walking routes
 
-`/routes` is where the resident picks a saved picture, confirms it shows the route clear, and marks the route on it (`walking_routes.py`, `static/`). Every request needs a sign-in, the account comes only from that sign-in, and pictures pass through the API rather than S3 links.
+`/routes` is where the resident picks a saved picture, confirms it shows the route clear, and marks the route on it (`walking_routes.py`, `routes.js`). Every request needs a sign-in, the account comes only from that sign-in, and pictures pass through the API rather than S3 links.
 
 - The approved picture is copied to `reference/<account>/<camera>/<time taken in ms>.jpg`, which the 7-day rule must not cover. If the bucket's rule would delete it, the Api Lambda logs an error saying so.
 - The route is stored as a polygon of 3 to 20 corners. Each corner is a share (0 to 1) of the picture's width and height. The top 12% is off limits because Ring's watermark covers its corners.
 - Each camera has one route. Saving again replaces the route and deletes the picture it used if that changed.
-- The resident can approve up to 4 more clear pictures of the same route (`POST /api/clear`), for light that makes the floor look different: a door open, a lamp on, night vision. This also dismisses a false alarm.
+- The resident can approve up to 4 more clear pictures of the same route (`POST /api/clear`), for light that makes the floor look different: a door open, a lamp on, night vision. This also dismisses a false alarm. Approving a blocked picture would hide the thing in it, so the page asks what they see first, and `POST /api/clear/remove` takes an approval back.
 
 ### Obstruction detection
 
@@ -78,6 +89,8 @@ After a picture is saved, the worker compares it with the approved ones and reme
 **Over time** (`obstructions.py`). Pictures only arrive with motion, seconds or hours apart, and often with a person in them. Something becomes a *possible obstruction* when the same spot looks the same in 3 pictures at least a minute apart that span at least 10 minutes. Someone passing by looks different each time. It goes away when the spot looks like an approved picture again. If someone is in front of it, nothing changes.
 
 The findings are kept per route in DynamoDB (`WATCH#<camera>`): the spots and times, no pictures. They start again when the route or its approved pictures change. `/routes` shows them. `route checked`, `possible obstruction found` and `possible obstruction gone` appear in the worker's logs.
+
+**History.** Each possible obstruction is also saved on its own (`FINDING#<id>`, `store.Finding`): the spot and the times it was first seen, flagged, last seen and ended. It ends when a picture shows the route clear, when the resident says nothing was there, or when the route or its clear pictures change. It's deleted 30 days after that (`FINDING_DAYS`), through the table's `ttl`.
 
 Limits to know about:
 
