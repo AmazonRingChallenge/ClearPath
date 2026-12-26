@@ -123,7 +123,7 @@ _HTML = """<!DOCTYPE html>
 <body style="margin:0;padding:0;background:{background}">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;color:{ink}">
-<tr><td style="padding:0 8px 16px;font-size:20px;font-weight:700;color:{accent}">ClearPath</td></tr>
+<tr><td style="padding:0 8px 16px;font-size:20px;font-weight:700;color:{ink}">ClearPath</td></tr>
 <tr><td style="padding:32px;background:#ffffff;border-radius:20px;font-size:18px;line-height:1.6">
 <h1 style="margin:0 0 16px;font-size:26px;line-height:1.25">{heading}</h1>
 {body}</td></tr>
@@ -131,7 +131,7 @@ _HTML = """<!DOCTYPE html>
 </table></td></tr></table></body></html>"""
 
 # The palette of static/app.css.
-_COLORS = {"background": "#f3f8f5", "ink": "#22362f", "muted": "#52655d", "accent": "#1c6a57"}
+_COLORS = {"background": "#f3f3f4", "ink": "#1b1c1e", "muted": "#5a5d64", "accent": "#ff7a2e"}
 
 
 def compose(
@@ -155,7 +155,7 @@ def compose(
         label, url = button
         parts.append(
             f'<p style="margin:24px 0"><a href="{html.escape(url)}" style="display:inline-block;padding:14px 28px;'
-            f'background:{_COLORS["accent"]};color:#ffffff;border-radius:999px;font-weight:600;'
+            f'background:{_COLORS["accent"]};color:#1d0c02;border-radius:999px;font-weight:600;'
             f'text-decoration:none">{html.escape(label)}</a></p>\n'
         )
         lines.append(f"{label}:\n{url}")

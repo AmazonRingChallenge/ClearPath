@@ -102,13 +102,13 @@ def render(
 ) -> HTMLResponse:
     """`body` is trusted HTML: escape anything that came from a person or from Ring.
     Pass nav=NAV on the resident's pages. Without it there is only the ClearPath name at the top."""
-    script_tags = "".join(f'<script type="module" src="/static/{name}?v={_VERSION}"></script>' for name in scripts)
+    script_tags = "".join(f'<script type="module" src="/static/{name}?v={_VERSION}"></script>' for name in ("effects.js", *scripts))
     page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#f3f8f5">
+<meta name="theme-color" content="#141517">
 <title>{html.escape(title)} · ClearPath</title>
 <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css?v={_VERSION}">
