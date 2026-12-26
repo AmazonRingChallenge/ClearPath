@@ -140,6 +140,15 @@ class RingClient:
         )
         self._raise_for("app-integrations PATCH", patch)
 
+    def pause_app_integration(self, auth: RingAuth) -> None:
+        """Back to status 'awaiting': Ring stops processing events, and the link stays until the resident removes it."""
+        res = self.http.patch(
+            f"{API_BASE_URL}/v1/accounts/me/app-integrations",
+            headers=self._headers(auth.hardware_id, auth.access_token, **{"Content-Type": "application/json"}),
+            json={"status": "awaiting"},
+        )
+        self._raise_for("app-integrations pause", res)
+
     # ── Devices and media ──────────────────────────────────────────────────
     def list_devices(self, auth: RingAuth) -> list[dict[str, Any]]:
         """Devices with status, capabilities and configurations resolved from `included`."""

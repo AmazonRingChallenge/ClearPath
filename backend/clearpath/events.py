@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 
 class EventQueue(Protocol):
-    def send(self, event: dict[str, Any]) -> None: ...
+    def send(self, event: dict[str, Any], delay_seconds: int = 0) -> None: ...
 
 
 class SqsEventQueue:
@@ -24,8 +24,8 @@ class SqsEventQueue:
         self.client = client
         self.queue_url = queue_url
 
-    def send(self, event: dict[str, Any]) -> None:
-        self.client.send_message(QueueUrl=self.queue_url, MessageBody=json.dumps(event))
+    def send(self, event: dict[str, Any], delay_seconds: int = 0) -> None:
+        self.client.send_message(QueueUrl=self.queue_url, MessageBody=json.dumps(event), DelaySeconds=delay_seconds)
 
 
 class MemoryEventQueue:
@@ -34,5 +34,5 @@ class MemoryEventQueue:
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
 
-    def send(self, event: dict[str, Any]) -> None:
+    def send(self, event: dict[str, Any], delay_seconds: int = 0) -> None:
         self.events.append(event)
