@@ -10,8 +10,9 @@ import html
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
+from .family import current_family_session
 from .pages import NAV, PRIVATE, load, render, settings_list, signed_out
 from .sessions import Session, current_session, renew, session_required
 from .store import FINDING_DAYS, Store
@@ -31,8 +32,10 @@ def create_router(store: Store) -> APIRouter:
         return response
 
     @router.get("/", response_class=HTMLResponse)
-    def home_page(request: Request) -> HTMLResponse:
+    def home_page(request: Request) -> Response:
         if current_session(store, request) is None:
+            if current_family_session(store, request):
+                return RedirectResponse("/shared", status_code=303)
             return render("A clear path through home", welcome)
         return show(request, "Home", home, "home", ["home.js"])
 

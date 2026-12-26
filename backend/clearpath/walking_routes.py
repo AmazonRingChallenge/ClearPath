@@ -120,6 +120,12 @@ def _check_camera(camera: str) -> str:
     return camera
 
 
+def require_json(request: Request) -> None:
+    # Another website can't send this type without permission, which we never give.
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "Send JSON.")
+
+
 def create_router(store: Store, images: ImageStore | None) -> APIRouter:
     router = APIRouter()
     page_html = load("routes.html")
@@ -129,11 +135,6 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
             log.error("CLEARPATH_IMAGES_BUCKET is not set, so pictures can't be shown")
             raise HTTPException(503, "Pictures aren't available right now.")
         return images
-
-    def require_json(request: Request) -> None:
-        # Another website can't send this type without permission, which we never give.
-        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-            raise HTTPException(415, "Send JSON.")
 
     def find_route(account_id: str, camera: str) -> WalkingRoute | None:
         return next((r for r in store.list_routes(account_id) if r.camera == camera), None)

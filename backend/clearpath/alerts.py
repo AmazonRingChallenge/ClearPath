@@ -1,4 +1,4 @@
-"""Emailing the resident when something becomes a possible obstruction.
+"""Emailing the resident, and family who asked for it, when something becomes a possible obstruction.
 
 This runs after every checked picture and looks at what is on the route now, not only at
 what just changed. So something found while alerts are on hold is still reported once the
@@ -24,8 +24,9 @@ from dataclasses import replace
 from urllib.parse import urlencode
 
 from .emails import Email, EmailSender, compose
+from .family import pack
 from .sessions import join_token
-from .store import AlertSettings, RouteWatch, Store, WatchedThing
+from .store import AlertSettings, Member, RouteWatch, Store, WatchedThing
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +39,12 @@ def email_link(base_url: str, path: str, settings: AlertSettings) -> str:
     return f"{base_url}{path}?{urlencode({'a': join_token(settings.account_id, settings.link_token)})}"
 
 
-def _roughly(ms: int) -> str:
+def news(watch: RouteWatch, told_ms: int) -> list[WatchedThing]:
+    """Possible obstructions the newest picture shows, flagged since `told_ms`."""
+    return [t for t in watch.things if t.flagged_ms > told_ms and t.seen_ms == watch.last_ms]
+
+
+def roughly(ms: int) -> str:
     minutes = ms / 60_000
     if minutes < 90:
         return f"about {max(5, round(minutes / 5) * 5)} minutes"
@@ -49,7 +55,7 @@ def _roughly(ms: int) -> str:
 
 def obstruction_email(settings: AlertSettings, things: list[WatchedThing], base_url: str) -> Email:
     # Durations rather than times of day, because we don't know the resident's time zone.
-    longest = _roughly(max(t.seen_ms - t.first_ms for t in things))
+    longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
         found = f"Something new has been in the same spot on your walking route for {longest}."
     else:
@@ -69,6 +75,60 @@ def obstruction_email(settings: AlertSettings, things: list[WatchedThing], base_
     )
 
 
+# ── Family ─────────────────────────────────────────────────────────────────
+
+
+def family_link(base_url: str, path: str, member: Member) -> str:
+    """For links in emails to family. It only confirms or stops their emails; it never signs anyone in."""
+    return f"{base_url}{path}?{urlencode({'a': pack(member.account_id, member.member_id, member.alert_key or '')})}"
+
+
+def wants_alerts(member: Member) -> bool:
+    return bool(member.joined_at and member.alert_days and member.email and member.alert_confirmed == member.email)
+
+
+def family_email(member: Member, things: list[WatchedThing], base_url: str) -> Email:
+    longest = roughly(max(t.seen_ms - t.first_ms for t in things))
+    if len(things) == 1:
+        found = f"Something new has been in the same spot on {member.home_name}'s walking route for {longest}."
+    else:
+        found = f"{len(things)} new things are on {member.home_name}'s walking route. The first has been there for {longest}."
+    stop = family_link(base_url, "/shared/alerts/stop", member)
+    return compose(
+        member.email or "",
+        f"Possible obstruction at {member.home_name}'s home",
+        [found, "ClearPath can't tell what it is. Open ClearPath to say you'll take care of it, so others know."],
+        button=("Open ClearPath", f"{base_url}/shared"),
+        after_button=["Open this on a device where you're signed in to ClearPath."],
+        footer=[f"{FREQUENCIES[member.alert_days]}.", ("Stop these emails", stop)],
+        unsubscribe_url=stop,
+    )
+
+
+def tell_family(store: Store, emails: EmailSender, base_url: str, watch: RouteWatch, now: int) -> int:
+    """Email each invited person who asked for it and may see this camera. How many were sent.
+    Everyone has their own limit and their own record of what they were told."""
+    sent = 0
+    for member in store.list_members(watch.account_id):
+        if not wants_alerts(member) or watch.camera not in member.cameras:
+            continue
+        things = news(watch, member.alerted.get(watch.camera, 0))
+        if not things or now - member.alert_sent_at < member.alert_days * DAY_SECONDS:
+            continue
+        ids = {"account_id": watch.account_id, "member": member.member_id}
+        alerted = {**member.alerted, watch.camera: max(t.flagged_ms for t in things)}
+        # Saved before sending, so two pictures handled at the same time can't both send.
+        if not store.claim_family_alert(member, now, alerted):
+            continue
+        if emails.send(family_email(member, things, base_url)):
+            sent += 1
+            log.info("family alert sent", extra=ids)
+        else:
+            # Put it back, so the next picture tries again.
+            store.claim_family_alert(replace(member, alert_sent_at=now), member.alert_sent_at, member.alerted)
+    return sent
+
+
 class ObstructionAlerts:
     def __init__(
         self, store: Store, emails: EmailSender, base_url: str, now: Callable[[], float] = time.time
@@ -79,6 +139,16 @@ class ObstructionAlerts:
         self.now = now
 
     def after_check(self, watch: RouteWatch) -> bool:
+        """Tell whoever should hear about it. Whether an email went to the resident."""
+        sent = self._tell_resident(watch)
+        try:
+            # Family alerts are their own choice, so they don't depend on the resident's.
+            tell_family(self.store, self.emails, self.base_url, watch, int(self.now()))
+        except Exception:
+            log.exception("family alerts failed", extra={"account_id": watch.account_id})
+        return sent
+
+    def _tell_resident(self, watch: RouteWatch) -> bool:
         """Send an alert if there is something new to say and it isn't too soon. Whether one was sent."""
         ids = {"account_id": watch.account_id, "camera": watch.camera}
         now = int(self.now())
@@ -88,7 +158,7 @@ class ObstructionAlerts:
                 return False
             told = before.alerted.get(watch.camera, 0)
             # Only things the newest picture shows, so the email is true when it's sent.
-            things = [t for t in watch.things if t.flagged_ms > told and t.seen_ms == watch.last_ms]
+            things = news(watch, told)
             if not things:
                 return False
             if now - before.last_sent_at < before.every_days * DAY_SECONDS:

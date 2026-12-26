@@ -9,13 +9,18 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / ROUTE#<camera>     the walking route drawn for a camera
   ACCOUNT#<ring_account_id> / WATCH#<camera>     what is new on that route, and for how long
   ACCOUNT#<ring_account_id> / ALERTS             the address alerts go to, and how often
+  ACCOUNT#<ring_account_id> / MEMBER#<id>        someone the resident invited, and what they may see
+  ACCOUNT#<ring_account_id> / FSESSION#<hash>    a browser that person is signed in on (TTL)
+  ACCOUNT#<ring_account_id> / TASK#<finding id>  who is handling a possible obstruction (TTL)
+  ACCOUNT#<ring_account_id> / INVITES#<day>      invitations emailed that day, to limit them (TTL)
   ACCOUNT#<ring_account_id> / FINDING#<id>       a possible obstruction, for the history page (TTL)
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
 can be matched against a nonce and linked accounts can be refreshed in bulk.
-Only the data needed is stored: no name, and no email address unless the resident gives one
-for alerts. Images are kept in S3 (images.py), not here.
+Only the data needed is stored: nothing that names the resident, and no email address unless
+they give one for alerts. For the people they invite, a name and (optionally) an email address.
+Images are kept in S3 (images.py), not here.
 """
 
 from __future__ import annotations
@@ -130,6 +135,46 @@ class Finding:
         return (self.ended_ms or self.seen_ms) // 1000 + FINDING_DAYS * 24 * 60 * 60
 
 
+@dataclass
+class Member:
+    """Someone the resident invited to help (see family.py)."""
+
+    account_id: str
+    member_id: str
+    name: str
+    home_name: str  # what the invitation calls the resident's home
+    cameras: list[str]  # the only cameras whose findings this person sees
+    pictures: bool  # whether they also see the pictures
+    created_at: int  # epoch seconds
+    email: str | None = None
+    joined_at: int = 0  # 0 until they first accept
+    invite_hash: str | None = None  # the one invitation link that works now
+    invite_expires: int = 0
+    # Email alerts, which only this person can turn on (see alerts.py).
+    alert_days: int = 0  # at most one email in this many days; 0 is off
+    alert_confirmed: str | None = None  # the address they confirmed
+    alert_key: str | None = None  # in the links of emails to them
+    alert_sent_at: int = 0
+    alerted: dict[str, int] = field(default_factory=dict)  # as in AlertSettings
+
+
+@dataclass
+class Task:
+    """What someone said they did about a finding. Without one, nobody has responded yet."""
+
+    account_id: str
+    finding_id: str
+    state: str  # open, handling or resolved
+    by: str  # a member id, or "" for the resident
+    at_ms: int
+    expires_at: int  # epoch seconds
+    version: int = 0  # for conditional writes
+
+
+def _member_order(member: Member) -> tuple[int, str]:
+    return member.created_at, member.member_id
+
+
 class Store(Protocol):
     def put_pending(self, record: TokenRecord) -> None: ...
     def list_pending(self) -> list[TokenRecord]: ...
@@ -154,6 +199,20 @@ class Store(Protocol):
     def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool: ...  # False if it had
     def get_finding(self, account_id: str, finding_id: str) -> Finding | None: ...
     def list_findings(self, account_id: str) -> list[Finding]: ...  # newest first
+    def add_member(self, member: Member) -> None: ...
+    def get_member(self, account_id: str, member_id: str) -> Member | None: ...
+    def list_members(self, account_id: str) -> list[Member]: ...
+    def update_member(self, account_id: str, member_id: str, **changes) -> Member | None: ...  # None if removed
+    def claim_family_alert(self, member: Member, sent_at: int, alerted: dict[str, int]) -> bool: ...  # False if late
+    def accept_invite(self, account_id: str, member_id: str, invite_hash: str) -> Member | None: ...  # works once
+    def remove_member(self, account_id: str, member_id: str) -> None: ...  # and signs them out
+    def put_family_session(self, account_id: str, member_id: str, token_hash: str, seconds: int) -> None: ...
+    def family_session_member(self, account_id: str, token_hash: str) -> str | None: ...
+    def delete_family_session(self, account_id: str, token_hash: str) -> None: ...
+    def get_task(self, account_id: str, finding_id: str) -> Task | None: ...
+    def list_tasks(self, account_id: str) -> list[Task]: ...
+    def put_task(self, task: Task, expected_version: int) -> bool: ...  # 0 means none exists yet
+    def count_invite_email(self, account_id: str, day: str) -> int: ...  # how many that day, with this one
     def delete_account(self, account_id: str) -> None: ...
 
 
@@ -171,6 +230,10 @@ class MemoryStore:
         self.routes: dict[tuple[str, str], WalkingRoute] = {}
         self.watches: dict[tuple[str, str], RouteWatch] = {}
         self.alerts: dict[str, AlertSettings] = {}
+        self.members: dict[tuple[str, str], Member] = {}
+        self.family_sessions: dict[tuple[str, str], tuple[str, float]] = {}
+        self.tasks: dict[tuple[str, str], Task] = {}
+        self.invite_emails: dict[tuple[str, str], int] = {}
         self.findings: dict[tuple[str, str], Finding] = {}
 
     def put_pending(self, record: TokenRecord) -> None:
@@ -301,6 +364,86 @@ class MemoryStore:
             found = [f for (owner, _), f in self.findings.items() if owner == account_id and f.expires_at > time.time()]
         return sorted(found, key=lambda f: f.id, reverse=True)
 
+    def add_member(self, member: Member) -> None:
+        with self._lock:
+            self.members[member.account_id, member.member_id] = member
+
+    def get_member(self, account_id: str, member_id: str) -> Member | None:
+        with self._lock:
+            return self.members.get((account_id, member_id))
+
+    def list_members(self, account_id: str) -> list[Member]:
+        with self._lock:
+            return sorted((m for (a, _), m in self.members.items() if a == account_id), key=_member_order)
+
+    def update_member(self, account_id: str, member_id: str, **changes) -> Member | None:
+        with self._lock:
+            member = self.members.get((account_id, member_id))
+            if member is None:
+                return None
+            self.members[account_id, member_id] = replace(member, **changes)
+            return self.members[account_id, member_id]
+
+    def claim_family_alert(self, member: Member, sent_at: int, alerted: dict[str, int]) -> bool:
+        key = member.account_id, member.member_id
+        with self._lock:
+            current = self.members.get(key)
+            if current is None or current.alert_sent_at != member.alert_sent_at:
+                return False
+            self.members[key] = replace(current, alert_sent_at=sent_at, alerted=alerted)
+            return True
+
+    def accept_invite(self, account_id: str, member_id: str, invite_hash: str) -> Member | None:
+        now = int(time.time())
+        with self._lock:
+            member = self.members.get((account_id, member_id))
+            if member is None or member.invite_hash != invite_hash or member.invite_expires <= now:
+                return None
+            member = replace(member, invite_hash=None, invite_expires=0, joined_at=member.joined_at or now)
+            self.members[account_id, member_id] = member
+            return member
+
+    def remove_member(self, account_id: str, member_id: str) -> None:
+        with self._lock:
+            self.members.pop((account_id, member_id), None)
+            self.family_sessions = {
+                k: v for k, v in self.family_sessions.items() if k[0] != account_id or v[0] != member_id
+            }
+
+    def put_family_session(self, account_id: str, member_id: str, token_hash: str, seconds: int) -> None:
+        with self._lock:
+            self.family_sessions[account_id, token_hash] = (member_id, time.time() + seconds)
+
+    def family_session_member(self, account_id: str, token_hash: str) -> str | None:
+        with self._lock:
+            member_id, expires = self.family_sessions.get((account_id, token_hash), (None, 0))
+            return member_id if expires > time.time() else None
+
+    def delete_family_session(self, account_id: str, token_hash: str) -> None:
+        with self._lock:
+            self.family_sessions.pop((account_id, token_hash), None)
+
+    def get_task(self, account_id: str, finding_id: str) -> Task | None:
+        with self._lock:
+            return self.tasks.get((account_id, finding_id))
+
+    def list_tasks(self, account_id: str) -> list[Task]:
+        with self._lock:
+            return [t for (owner, _), t in self.tasks.items() if owner == account_id]
+
+    def put_task(self, task: Task, expected_version: int) -> bool:
+        with self._lock:
+            current = self.tasks.get((task.account_id, task.finding_id))
+            if (current.version if current else 0) != expected_version:
+                return False
+            self.tasks[task.account_id, task.finding_id] = task
+            return True
+
+    def count_invite_email(self, account_id: str, day: str) -> int:
+        with self._lock:
+            self.invite_emails[account_id, day] = self.invite_emails.get((account_id, day), 0) + 1
+            return self.invite_emails[account_id, day]
+
     def delete_account(self, account_id: str) -> None:
         with self._lock:
             self.pending.pop(account_id, None)
@@ -310,6 +453,10 @@ class MemoryStore:
             self.sessions = {k: v for k, v in self.sessions.items() if k[0] != account_id}
             self.routes = {k: v for k, v in self.routes.items() if k[0] != account_id}
             self.watches = {k: v for k, v in self.watches.items() if k[0] != account_id}
+            self.members = {k: v for k, v in self.members.items() if k[0] != account_id}
+            self.family_sessions = {k: v for k, v in self.family_sessions.items() if k[0] != account_id}
+            self.tasks = {k: v for k, v in self.tasks.items() if k[0] != account_id}
+            self.invite_emails = {k: v for k, v in self.invite_emails.items() if k[0] != account_id}
             self.findings = {k: v for k, v in self.findings.items() if k[0] != account_id}
 
 
@@ -601,6 +748,151 @@ class DynamoStore:
                 break
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
         return [f for f in findings if f.expires_at > time.time()]
+
+    def _query(self, account_id: str, prefix: str) -> list[dict]:
+        condition = self._Key("PK").eq(_pk(account_id)) & self._Key("SK").begins_with(prefix)
+        items, kwargs = [], {"KeyConditionExpression": condition, "ConsistentRead": True}
+        while True:
+            page = self.table.query(**kwargs)
+            items.extend(page["Items"])
+            if "LastEvaluatedKey" not in page:
+                return items
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    @staticmethod
+    def _to_member(item: dict) -> Member:
+        return Member(
+            account_id=item["account_id"],
+            member_id=item["member_id"],
+            name=item["name"],
+            home_name=item["home_name"],
+            cameras=list(item["cameras"]),
+            pictures=bool(item["pictures"]),
+            created_at=int(item["created_at"]),
+            email=item.get("email"),
+            joined_at=int(item["joined_at"]),
+            invite_hash=item.get("invite_hash"),
+            invite_expires=int(item["invite_expires"]),
+            alert_days=int(item["alert_days"]),
+            alert_confirmed=item.get("alert_confirmed"),
+            alert_key=item.get("alert_key"),
+            alert_sent_at=int(item["alert_sent_at"]),
+            alerted={camera: int(ms) for camera, ms in item["alerted"].items()},
+        )
+
+    def add_member(self, member: Member) -> None:
+        self.table.put_item(
+            Item={"PK": _pk(member.account_id), "SK": f"MEMBER#{member.member_id}", **asdict(member)}
+        )
+
+    def get_member(self, account_id: str, member_id: str) -> Member | None:
+        key = {"PK": _pk(account_id), "SK": f"MEMBER#{member_id}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return self._to_member(item) if item else None
+
+    def list_members(self, account_id: str) -> list[Member]:
+        return sorted((self._to_member(i) for i in self._query(account_id, "MEMBER#")), key=_member_order)
+
+    def _change_member(self, account_id: str, member_id: str, changes: dict, condition) -> Member | None:
+        try:
+            item = self.table.update_item(
+                Key={"PK": _pk(account_id), "SK": f"MEMBER#{member_id}"},
+                UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in changes),
+                ExpressionAttributeNames={f"#{k}": k for k in changes},
+                ExpressionAttributeValues={f":{k}": v for k, v in changes.items()},
+                ConditionExpression=condition,
+                ReturnValues="ALL_NEW",
+            )["Attributes"]
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return None
+            raise
+        return self._to_member(item)
+
+    def update_member(self, account_id: str, member_id: str, **changes) -> Member | None:
+        # The condition matters: without it, changing someone who was just removed would add them back.
+        return self._change_member(account_id, member_id, changes, self._Attr("PK").exists())
+
+    def claim_family_alert(self, member: Member, sent_at: int, alerted: dict[str, int]) -> bool:
+        changes = {"alert_sent_at": sent_at, "alerted": alerted}
+        first = self._Attr("alert_sent_at").eq(member.alert_sent_at)
+        return self._change_member(member.account_id, member.member_id, changes, first) is not None
+
+    def accept_invite(self, account_id: str, member_id: str, invite_hash: str) -> Member | None:
+        now = int(time.time())
+        member = self.get_member(account_id, member_id)
+        if member is None:
+            return None
+        changes = {"invite_hash": None, "invite_expires": 0, "joined_at": member.joined_at or now}
+        valid = self._Attr("invite_hash").eq(invite_hash) & self._Attr("invite_expires").gt(now)
+        return self._change_member(account_id, member_id, changes, valid)
+
+    def remove_member(self, account_id: str, member_id: str) -> None:
+        # The member goes first: from then on their sessions are worthless, even if the rest fails.
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"MEMBER#{member_id}"})
+        for item in self._query(account_id, "FSESSION#"):
+            if item["member_id"] == member_id:
+                self.table.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
+
+    def put_family_session(self, account_id: str, member_id: str, token_hash: str, seconds: int) -> None:
+        self.table.put_item(
+            Item={
+                "PK": _pk(account_id),
+                "SK": f"FSESSION#{token_hash}",
+                "member_id": member_id,
+                "ttl": int(time.time()) + seconds,
+            }
+        )
+
+    def family_session_member(self, account_id: str, token_hash: str) -> str | None:
+        key = {"PK": _pk(account_id), "SK": f"FSESSION#{token_hash}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return item["member_id"] if item and int(item["ttl"]) > time.time() else None
+
+    def delete_family_session(self, account_id: str, token_hash: str) -> None:
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"FSESSION#{token_hash}"})
+
+    @staticmethod
+    def _to_task(item: dict) -> Task:
+        return Task(
+            account_id=item["account_id"],
+            finding_id=item["finding_id"],
+            state=item["state"],
+            by=item["by"],
+            at_ms=int(item["at_ms"]),
+            expires_at=int(item["ttl"]),
+            version=int(item["version"]),
+        )
+
+    def get_task(self, account_id: str, finding_id: str) -> Task | None:
+        key = {"PK": _pk(account_id), "SK": f"TASK#{finding_id}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return self._to_task(item) if item else None
+
+    def list_tasks(self, account_id: str) -> list[Task]:
+        return [self._to_task(i) for i in self._query(account_id, "TASK#")]
+
+    def put_task(self, task: Task, expected_version: int) -> bool:
+        item = {"PK": _pk(task.account_id), "SK": f"TASK#{task.finding_id}", **asdict(task)}
+        item["ttl"] = item.pop("expires_at")
+        unchanged = self._Attr("version").eq(expected_version) if expected_version else self._Attr("PK").not_exists()
+        try:
+            self.table.put_item(Item=item, ConditionExpression=unchanged)
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    def count_invite_email(self, account_id: str, day: str) -> int:
+        result = self.table.update_item(
+            Key={"PK": _pk(account_id), "SK": f"INVITES#{day}"},
+            UpdateExpression="ADD #n :one SET #t = :ttl",
+            ExpressionAttributeNames={"#n": "sent", "#t": "ttl"},
+            ExpressionAttributeValues={":one": 1, ":ttl": int(time.time()) + 2 * 24 * 60 * 60},
+            ReturnValues="UPDATED_NEW",
+        )
+        return int(result["Attributes"]["sent"])
 
     def delete_account(self, account_id: str) -> None:
         """Delete every item stored for this Ring account."""

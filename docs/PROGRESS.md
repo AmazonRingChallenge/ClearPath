@@ -32,6 +32,7 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 11 | Obstruction detection | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 25 MB, so the upload takes longer than before | Done |
 | 12 | New look, home and history | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. History starts from this upload | **Next** |
 | 13 | Email alerts | In SES (us-east-2), verify the address to send from and, in the sandbox, each address to send to. Inline policy `clearpath-staging-email` on the role: `ses:SendEmail`. New code zip, `CLEARPATH_EMAIL_FROM` and `CLEARPATH_BASE_URL` on `clearpath-staging-api` and `clearpath-staging-worker`. Then open `/alerts` | Not started |
+| 14 | Family access and tasks | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. Emailed invitations and family alerts need step 13; without it, invitations are links the resident sends |  |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -65,7 +66,8 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Obstruction detection: compare new pictures with the approved ones, flag what stays put, show it on the route page | Working on the real camera |
 | New look, home page, 30-day history, safer wording for "nothing is in the way" | Built and tested, not yet on staging |
 | Email alerts with a daily or weekly limit, sign-in with an emailed code | Built and tested, not yet on staging |
-| Caregiver tasks | Not started |
+| Family access: invite by link, choose what each person sees, remove at any time | Built and tested, not yet on staging |
+| Tasks: say who is taking care of a possible obstruction, or mark it as moved | Built and tested, not yet on staging |
 
 ## Ring developer app
 
@@ -90,6 +92,7 @@ Newest first.
 | Date | What happened |
 |---|---|
 | 2026-12-26 | Email alerts built. |
+| 2026-12-26 | Family access and tasks built. |
 | 2026-12-26 | New look, home page and history built. |
 | 2026-12-25 | Obstruction detection on staging. It flagged the bed when it sat in the route. |
 | 2026-12-24 | Obstruction detection built. |

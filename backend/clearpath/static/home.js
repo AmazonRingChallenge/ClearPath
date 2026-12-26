@@ -1,6 +1,7 @@
 // Home: how the route is now, and what to do about it.
-import { $, api, dayName, element, icon, imageUrl, say, stage, tag, timeOf, when } from "./app.js";
+import { $, api, button, dayName, element, icon, imageUrl, say, send, stage, tag, timeOf, when } from "./app.js";
 import { routeState } from "./route-state.js";
+import { taskTag, taskText } from "./tasks.js";
 
 const SCENES = { clear: "clear", attention: "attention", problem: "waiting", setup: "waiting", waiting: "waiting" };
 const URGENCY = ["attention", "problem", "setup", "waiting", "clear"]; // worst first
@@ -18,7 +19,30 @@ function hero(state, camera) {
   return element("div", { className: "hero" }, element("img", { alt: "", src: `/static/scene-${SCENES[state.kind]}.svg` }), words);
 }
 
-function attentionCard(camera, name, found) {
+/** What to do about it. When family can see it too, everyone sees who is on it. */
+function whatNow(finding, { tasks, helpers }) {
+  const nothing = element("p", { className: "note" }, "Moved it? There's nothing to press. This goes away when your camera next sees the route clear.");
+  if (!finding || !(helpers || tasks[finding.id])) return [nothing];
+  const task = tasks[finding.id] ?? { state: "open" };
+  const change = (action) => async () => {
+    let problem = "";
+    try {
+      await send("POST", "/api/tasks", { finding: finding.id, action });
+    } catch (error) {
+      problem = error.message;
+    }
+    await refresh();
+    if (problem) say(problem);
+  };
+  const actions = element("div", { className: "actions" });
+  if (task.state === "open") actions.append(button("I'll take care of it", change("handle")));
+  if (task.state !== "resolved") actions.append(button("It's been moved", change("resolve"), "secondary"));
+  if (task.state === "handling") actions.append(button(task.yours ? "I can't after all" : "Let someone else do it", change("release"), "secondary"));
+  return [element("p", { className: "note" }, taskText(task)), ...(actions.childElementCount ? [actions] : [])];
+}
+
+function attentionCard(camera, name, found, finding, family) {
+  const task = finding && family.tasks[finding.id];
   const picture = stage({
     src: imageUrl("picture", camera.id, found.seen_ms),
     alt: "Newest picture of the walking route, with a yellow box around the possible obstruction",
@@ -28,10 +52,10 @@ function attentionCard(camera, name, found) {
   return element(
     "section",
     { className: "card" },
-    tag("Possible obstruction", "alert", "attention"),
+    task ? taskTag(task) : tag("Possible obstruction", "alert", "attention"),
     picture,
     element("p", {}, `${name}Here since ${when(found.first_ms)}. Last seen ${when(found.seen_ms)}.`),
-    element("p", { className: "note" }, "Moved it? There's nothing to press. This goes away when your camera next sees the route clear."),
+    ...whatNow(finding, family),
     element("div", { className: "actions" }, link("Open the route", "/routes", "secondary")),
   );
 }
@@ -52,7 +76,8 @@ function lastFinding(findings) {
 }
 
 async function show() {
-  const [{ cameras }, { findings }] = await Promise.all([api("/api/cameras"), api("/api/history")]);
+  const [{ cameras }, { findings }, family] = await Promise.all([api("/api/cameras"), api("/api/history"), api("/api/tasks")]);
+  const findingOf = (camera, found) => findings.find((f) => !f.ended && f.camera === camera.id && f.first_ms === found.first_ms && String(f.box) === String(found.box));
   // A camera without a route isn't a task once another one has a route.
   const used = cameras.some((c) => c.route) ? cameras.filter((c) => c.route) : cameras.slice(0, 1);
   const states = used.map((camera) => ({ camera, state: routeState(camera) }));
@@ -62,7 +87,7 @@ async function show() {
 
   const parts = [hero(worst.state, worst.camera)];
   const flagged = states.flatMap(({ camera }) =>
-    (camera.route?.status?.obstructions ?? []).map((found) => attentionCard(camera, name(camera), found)),
+    (camera.route?.status?.obstructions ?? []).map((found) => attentionCard(camera, name(camera), found, findingOf(camera, found), family)),
   );
   if (flagged.length) parts.push(element("div", { id: "attention" }, element("h2", {}, "Please take a look"), ...flagged));
   const notes = states

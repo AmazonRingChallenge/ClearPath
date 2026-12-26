@@ -71,6 +71,25 @@ There is no password. Finishing account linking proves which Ring account the re
 
 They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The font (Nunito, SIL Open Font License) is served from here, so no page contacts another site.
 
+### Family access
+
+Ring doesn't let shared users connect apps, so people the resident invites sign in without Ring (`family.py`, `family_pages.py`).
+
+1. On `/family` the resident types a name, chooses the cameras (when there is more than one) and whether the person sees pictures, and gets a link. If email is set up and they typed an address, ClearPath also emails it, up to 20 a day per account.
+2. The link works once, within 7 days. Its secret comes after the `#`, which browsers don't send, so it isn't in server logs and a link preview can't use it up. The person presses **Join** and that browser stays signed in for 90 days from the last visit.
+3. Another device needs another link from the resident. Making a new link stops the previous unused one.
+
+What keeps the two kinds of sign-in apart:
+
+- Family has its own cookie (`__Host-clearpath-family`) and its own addresses, `/shared` and `/api/shared`. The resident's pages accept only the resident's cookie.
+- Family requests name a finding, never an account or camera. The only picture they can get is the newest one of a current finding, on a camera shared with them, if pictures are on.
+- Every request reads the member again, so removing someone or changing what they see works from their next click. Removing ClearPath in Ring signs everyone out.
+- Only hashes of links and cookies are stored. The name, and the email address if given, are deleted when the person is removed or leaves.
+
+**Tasks.** Anyone with access can say they're taking care of a finding, or mark it as moved (`TASK#<finding id>`). That never closes the finding: only a picture that shows the route clear does. If a later picture still shows the thing, it's open again. The home page shows the same status to the resident once someone has joined.
+
+**Email alerts for family** are off until the person turns them on at the bottom of `/shared` and confirms their address from an email. Each person has their own limit (daily or weekly) and their own record of what they were told (`alerts.tell_family`). It doesn't depend on whether the resident gets alerts. The emails hold no picture, and their links can only confirm or stop the emails, never sign anyone in.
+
 ### Walking routes
 
 `/routes` is where the resident picks a saved picture, confirms it shows the route clear, and marks the route on it (`walking_routes.py`, `routes.js`). Every request needs a sign-in, the account comes only from that sign-in, and pictures pass through the API rather than S3 links.
@@ -181,5 +200,5 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
 - **Signing in on a second device means linking again.** Ring allows one link per account, so the resident has to remove ClearPath, which deletes their route, and connect again. Add another way to sign in, such as an emailed link, before launch.
-- **Not built yet:** naming the object, caregivers, notifications, and in-app account deletion.
+- **Not built yet:** naming the object, notifications, and in-app account deletion.
 - **Custom domain**: staging uses the `execute-api` URL. Add a domain before certification so the URLs don't change between stacks.
