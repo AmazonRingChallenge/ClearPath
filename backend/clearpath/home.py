@@ -12,8 +12,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .family import current_family_session
-from .pages import NAV, PRIVATE, load, render, settings_list, signed_out
+from .family import current_homes
+from .pages import NAV, PRIVATE, icon, load, render, settings_list, signed_out
+from .places import Places
 from .sessions import Session, current_session, renew, session_required
 from .store import FINDING_DAYS, Store
 
@@ -34,10 +35,13 @@ def create_router(store: Store) -> APIRouter:
     @router.get("/", response_class=HTMLResponse)
     def home_page(request: Request) -> Response:
         if current_session(store, request) is None:
-            if current_family_session(store, request):
+            if current_homes(store, request):
                 return RedirectResponse("/shared", status_code=303)
             return render("A clear path through home", welcome)
-        return show(request, "Home", home, "home", ["home.js"])
+        homes = len(current_homes(store, request))
+        label = "The home you help with" if homes == 1 else f"The {homes} homes you help with"
+        helping = f'<p><a class="button secondary" href="/shared">{icon("family")}{label}</a></p>' if homes else ""
+        return show(request, "Home", home.replace("{helping}", helping), "home", ["home.js"])
 
     @router.get("/history", response_class=HTMLResponse)
     def history_page(request: Request) -> HTMLResponse:
@@ -53,11 +57,14 @@ def create_router(store: Store) -> APIRouter:
     @router.get("/api/history")
     def history_data(session: Annotated[Session, Depends(session_required(store))], response: Response) -> dict:
         response.headers.update(PRIVATE)
+        places = Places(store, session.account.account_id)
         return {
             "findings": [
                 {
                     "id": f.id,
                     "camera": f.camera,
+                    "route": f.route_id,
+                    "where": places.where(f.camera, f.route_id),  # "" when there is only one route
                     "box": f.box,
                     "first_ms": f.first_ms,
                     "flagged_ms": f.flagged_ms,

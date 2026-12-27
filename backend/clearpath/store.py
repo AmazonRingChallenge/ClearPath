@@ -6,8 +6,9 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / TOKEN          the linked account's current token pair
   ACCOUNT#<ring_account_id> / REFRESH_LOCK   short lease so only one refresh runs at a time
   ACCOUNT#<ring_account_id> / SESSION#<hash>     a browser the resident is signed in on (TTL)
-  ACCOUNT#<ring_account_id> / ROUTE#<camera>     the walking route drawn for a camera
-  ACCOUNT#<ring_account_id> / WATCH#<camera>     what is new on that route, and for how long
+  ACCOUNT#<ring_account_id> / CAMERA#<camera>    what the resident calls a camera, or that it's off
+  ACCOUNT#<ring_account_id> / ROUTE#<route key>  a walking route drawn for a camera
+  ACCOUNT#<ring_account_id> / WATCH#<route key>  what is new on that route, and for how long
   ACCOUNT#<ring_account_id> / ALERTS             the address alerts go to, and how often
   ACCOUNT#<ring_account_id> / MEMBER#<id>        someone the resident invited, and what they may see
   ACCOUNT#<ring_account_id> / FSESSION#<hash>    a browser that person is signed in on (TTL)
@@ -16,6 +17,9 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / FINDING#<id>       a possible obstruction, for the history page (TTL)
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
   DELETION#<reference>      / AUDIT          proof that an account was deleted (2 year TTL)
+
+A route key is the camera for the first route on it, and <camera>#<route id> for the others.
+Routes from before there could be several are the first one, so they need no change.
 
 Everything about a person goes under ACCOUNT#<ring_account_id>: delete_account removes that
 whole partition. Anything stored elsewhere needs its own deletion there.
@@ -44,6 +48,13 @@ DELETION_TTL_SECONDS = 2 * 365 * 24 * 60 * 60
 # How long the history goes back. Counted from when a finding was last seen or ended.
 FINDING_DAYS = 30
 
+FIRST_ROUTE = "1"
+
+
+def route_key(camera: str, route_id: str) -> str:
+    """Names one route within an account. Camera ids never contain a #."""
+    return camera if route_id == FIRST_ROUTE else f"{camera}#{route_id}"
+
 
 @dataclass
 class TokenRecord:
@@ -56,6 +67,16 @@ class TokenRecord:
 
 
 @dataclass
+class Camera:
+    """What the resident chose for a camera. One they never changed anything for has no entry."""
+
+    account_id: str
+    camera: str
+    name: str = ""
+    off: bool = False  # ClearPath keeps no pictures from it
+
+
+@dataclass
 class WalkingRoute:
     account_id: str
     camera: str  # device id, plus /component for devices with several cameras (see images.image_key)
@@ -63,10 +84,18 @@ class WalkingRoute:
     points: list[tuple[float, float]]  # polygon corners, as shares of the image's width and height
     updated_at: int  # epoch seconds
     also_clear: list[int] = field(default_factory=list)  # more approved pictures, for other light
+    route_id: str = FIRST_ROUTE
+    name: str = ""
+    created_ms: int = 0  # 0 for routes from before there could be several
+
+    @property
+    def key(self) -> str:
+        return route_key(self.camera, self.route_id)
 
     @property
     def version(self) -> str:
-        """Changes whenever the route or an approved picture does, so older findings no longer apply."""
+        """Changes whenever the route or an approved picture does, so older findings no longer apply.
+        A new name changes nothing."""
         parts = json.dumps([self.updated_at, self.taken_ms, self.points, self.also_clear])
         return hashlib.sha256(parts.encode()).hexdigest()[:16]
 
@@ -97,6 +126,17 @@ class RouteWatch:
     problem_count: int = 0
     things: list[WatchedThing] = field(default_factory=list)
     version: int = 0  # for conditional writes
+    route_id: str = FIRST_ROUTE
+
+    @property
+    def key(self) -> str:
+        return route_key(self.camera, self.route_id)
+
+    def finding_id(self, thing: WatchedThing) -> str:
+        """A thing keeps its spot (mask) for as long as it's watched, so this stays the same."""
+        # Two routes can cross, and then the same thing is on both.
+        spot = thing.mask if self.route_id == FIRST_ROUTE else f"{self.route_id} {thing.mask}"
+        return f"{thing.flagged_ms}-{hashlib.sha256(spot.encode()).hexdigest()[:8]}"
 
 
 @dataclass(frozen=True)
@@ -120,7 +160,7 @@ class AlertSettings:
     enabled: bool = False
     every_days: int = 1  # at most one alert in this many days
     last_sent_at: int = 0  # epoch seconds
-    alerted: dict[str, int] = field(default_factory=dict)  # camera -> flagged_ms of the newest thing told about
+    alerted: dict[str, int] = field(default_factory=dict)  # route key -> flagged_ms of the newest thing told about
     # A code we emailed, to confirm `code_email` or to sign in. Hashing six digits would hide nothing.
     code: str | None = None
     code_for: str = ""  # "address" or "sign-in"
@@ -144,7 +184,8 @@ class Finding:
     box: list[float]  # as in WatchedThing
     ended_ms: int = 0  # 0 while it's still there
     ended: str | None = None  # cleared: a picture showed the route clear. dismissed: the resident
-    # said nothing was there. restarted: the route or its approved pictures changed.
+    # said nothing was there. restarted: the route or its approved pictures changed. removed: the route was removed.
+    route_id: str = FIRST_ROUTE
 
     @property
     def expires_at(self) -> int:
@@ -187,6 +228,10 @@ class Task:
     version: int = 0  # for conditional writes
 
 
+def _route_order(route: WalkingRoute) -> tuple[int, str]:
+    return route.created_ms, route.key
+
+
 def _member_order(member: Member) -> tuple[int, str]:
     return member.created_at, member.member_id
 
@@ -206,8 +251,12 @@ class Store(Protocol):
     def has_session(self, account_id: str, token_hash: str) -> bool: ...
     def delete_session(self, account_id: str, token_hash: str) -> None: ...
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None: ...  # returns the one it replaced
-    def list_routes(self, account_id: str) -> list[WalkingRoute]: ...
-    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None: ...
+    def list_routes(self, account_id: str) -> list[WalkingRoute]: ...  # oldest first
+    def remove_route(self, account_id: str, camera: str, route_id: str) -> None: ...  # and its watch
+    def put_camera(self, camera: Camera) -> None: ...
+    def get_camera(self, account_id: str, camera: str) -> Camera | None: ...
+    def list_cameras(self, account_id: str) -> list[Camera]: ...
+    def get_watch(self, account_id: str, camera: str, route_id: str = FIRST_ROUTE) -> RouteWatch | None: ...
     def put_watch(self, watch: RouteWatch, expected_version: int) -> bool: ...  # 0 means none exists yet
     def get_alerts(self, account_id: str) -> AlertSettings | None: ...
     def put_alerts(self, settings: AlertSettings) -> bool: ...  # False if someone else saved first
@@ -248,6 +297,7 @@ class MemoryStore:
         self.sessions: dict[tuple[str, str], float] = {}
         self.routes: dict[tuple[str, str], WalkingRoute] = {}
         self.watches: dict[tuple[str, str], RouteWatch] = {}
+        self.cameras: dict[tuple[str, str], Camera] = {}
         self.alerts: dict[str, AlertSettings] = {}
         self.members: dict[tuple[str, str], Member] = {}
         self.family_sessions: dict[tuple[str, str], tuple[str, float]] = {}
@@ -328,24 +378,41 @@ class MemoryStore:
 
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None:
         with self._lock:
-            old = self.routes.get((route.account_id, route.camera))
-            self.routes[route.account_id, route.camera] = route
+            old = self.routes.get((route.account_id, route.key))
+            self.routes[route.account_id, route.key] = route
             return old
 
     def list_routes(self, account_id: str) -> list[WalkingRoute]:
         with self._lock:
-            return [r for (owner, _), r in self.routes.items() if owner == account_id]
+            return sorted((r for (owner, _), r in self.routes.items() if owner == account_id), key=_route_order)
 
-    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None:
+    def remove_route(self, account_id: str, camera: str, route_id: str) -> None:
         with self._lock:
-            return self.watches.get((account_id, camera))
+            self.routes.pop((account_id, route_key(camera, route_id)), None)
+            self.watches.pop((account_id, route_key(camera, route_id)), None)
+
+    def put_camera(self, camera: Camera) -> None:
+        with self._lock:
+            self.cameras[camera.account_id, camera.camera] = camera
+
+    def get_camera(self, account_id: str, camera: str) -> Camera | None:
+        with self._lock:
+            return self.cameras.get((account_id, camera))
+
+    def list_cameras(self, account_id: str) -> list[Camera]:
+        with self._lock:
+            return [c for (owner, _), c in self.cameras.items() if owner == account_id]
+
+    def get_watch(self, account_id: str, camera: str, route_id: str = FIRST_ROUTE) -> RouteWatch | None:
+        with self._lock:
+            return self.watches.get((account_id, route_key(camera, route_id)))
 
     def put_watch(self, watch: RouteWatch, expected_version: int) -> bool:
         with self._lock:
-            current = self.watches.get((watch.account_id, watch.camera))
+            current = self.watches.get((watch.account_id, watch.key))
             if (current.version if current else 0) != expected_version:
                 return False
-            self.watches[watch.account_id, watch.camera] = watch
+            self.watches[watch.account_id, watch.key] = watch
             return True
 
     def get_alerts(self, account_id: str) -> AlertSettings | None:
@@ -473,6 +540,7 @@ class MemoryStore:
             self.sessions = {k: v for k, v in self.sessions.items() if k[0] != account_id}
             self.routes = {k: v for k, v in self.routes.items() if k[0] != account_id}
             self.watches = {k: v for k, v in self.watches.items() if k[0] != account_id}
+            self.cameras = {k: v for k, v in self.cameras.items() if k[0] != account_id}
             self.members = {k: v for k, v in self.members.items() if k[0] != account_id}
             self.family_sessions = {k: v for k, v in self.family_sessions.items() if k[0] != account_id}
             self.tasks = {k: v for k, v in self.tasks.items() if k[0] != account_id}
@@ -658,24 +726,46 @@ class DynamoStore:
             points=[(x, y) for x, y in json.loads(item["points"])],
             updated_at=int(item["updated_at"]),
             also_clear=[int(ms) for ms in item.get("also_clear", [])],
+            route_id=item.get("route_id", FIRST_ROUTE),
+            name=item.get("name", ""),
+            created_ms=int(item.get("created_ms", 0)),
         )
 
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None:
         # Points are saved as JSON because DynamoDB's client doesn't accept floats.
         item = {**asdict(route), "points": json.dumps(route.points)}
         old = self.table.put_item(
-            Item={"PK": _pk(route.account_id), "SK": f"ROUTE#{route.camera}", **item}, ReturnValues="ALL_OLD"
+            Item={"PK": _pk(route.account_id), "SK": f"ROUTE#{route.key}", **item}, ReturnValues="ALL_OLD"
         ).get("Attributes")
         return self._to_route(old) if old else None
 
     def list_routes(self, account_id: str) -> list[WalkingRoute]:
-        condition = self._Key("PK").eq(_pk(account_id)) & self._Key("SK").begins_with("ROUTE#")
-        # A home has a handful of cameras, far below the 1 MB that one query returns.
-        page = self.table.query(KeyConditionExpression=condition, ConsistentRead=True)
-        return [self._to_route(i) for i in page["Items"]]
+        return sorted((self._to_route(i) for i in self._query(account_id, "ROUTE#")), key=_route_order)
 
-    def get_watch(self, account_id: str, camera: str) -> RouteWatch | None:
-        key = {"PK": _pk(account_id), "SK": f"WATCH#{camera}"}
+    def remove_route(self, account_id: str, camera: str, route_id: str) -> None:
+        key = route_key(camera, route_id)
+        for name in ("ROUTE", "WATCH"):
+            self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"{name}#{key}"})
+
+    @staticmethod
+    def _to_camera(item: dict) -> Camera:
+        return Camera(item["account_id"], item["camera"], item["name"], bool(item["off"]))
+
+    def put_camera(self, camera: Camera) -> None:
+        self.table.put_item(
+            Item={"PK": _pk(camera.account_id), "SK": f"CAMERA#{camera.camera}", **asdict(camera)}
+        )
+
+    def get_camera(self, account_id: str, camera: str) -> Camera | None:
+        key = {"PK": _pk(account_id), "SK": f"CAMERA#{camera}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return self._to_camera(item) if item else None
+
+    def list_cameras(self, account_id: str) -> list[Camera]:
+        return [self._to_camera(i) for i in self._query(account_id, "CAMERA#")]
+
+    def get_watch(self, account_id: str, camera: str, route_id: str = FIRST_ROUTE) -> RouteWatch | None:
+        key = {"PK": _pk(account_id), "SK": f"WATCH#{route_key(camera, route_id)}"}
         item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
         if not item:
             return None
@@ -687,7 +777,7 @@ class DynamoStore:
         # One JSON field, like a route's points. Only the version is needed on its own.
         item = {
             "PK": _pk(watch.account_id),
-            "SK": f"WATCH#{watch.camera}",
+            "SK": f"WATCH#{watch.key}",
             "version": watch.version,
             "data": json.dumps(asdict(watch)),
         }
@@ -761,7 +851,13 @@ class DynamoStore:
     def _to_finding(item: dict) -> Finding:
         times = {name: int(item[name]) for name in ("first_ms", "flagged_ms", "seen_ms", "ended_ms")}
         return Finding(
-            item["account_id"], item["id"], item["camera"], box=json.loads(item["box"]), ended=item["ended"], **times
+            item["account_id"],
+            item["id"],
+            item["camera"],
+            box=json.loads(item["box"]),
+            ended=item["ended"],
+            route_id=item.get("route_id", FIRST_ROUTE),
+            **times,
         )
 
     def get_finding(self, account_id: str, finding_id: str) -> Finding | None:
