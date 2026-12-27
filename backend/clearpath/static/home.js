@@ -1,19 +1,25 @@
 // Home: how the route is now, and what to do about it.
-import { $, api, button, dayName, element, icon, imageUrl, say, send, stage, tag, timeOf, when } from "./app.js";
+import { $, api, button, dayName, element, icon, imageUrl, say, send, sentence, stage, swap, tag, timeOf, when } from "./app.js";
+import { celebrate, justCleared } from "./celebrate.js";
+import { clearPicture, compare } from "./compare.js";
+import { addDays, daysBetween, dayState, quietSince } from "./days.js";
+import { live } from "./live.js";
 import { routeState } from "./route-state.js";
 import { taskTag, taskText } from "./tasks.js";
 
 const SCENES = { clear: "clear", attention: "attention", problem: "waiting", setup: "waiting", waiting: "waiting" };
+const SIMPLE = document.documentElement.dataset.layout === "simple";
+const HISTORY_DAYS = 30; // how long findings are kept (FINDING_DAYS on the server)
 const URGENCY = ["attention", "problem", "setup", "waiting", "clear"]; // worst first
 
 const link = (text, href, className = "") => element("a", { className: `button ${className}`, href }, text);
 
 const routeLink = (camera, route) => `/routes#${new URLSearchParams({ camera: camera.id, route: route.id })}`;
 
-function hero(state, camera) {
+function hero(state) {
   const words = element("div", {}, element("h1", {}, state.title), element("p", {}, state.text));
   const actions = {
-    setup: () => link(camera?.pictures.length ? "Choose a picture" : "Get started", "/routes"),
+    setup: () => link("Start setup", "/setup"),
     attention: () => link("See where", "#attention"),
     problem: () => link("Go to the route", "/routes"),
   }[state.kind];
@@ -45,18 +51,22 @@ function whatNow(found, { tasks, helpers }) {
 
 function attentionCard(camera, route, found, family) {
   const task = family.tasks[found.id];
-  const picture = stage({
+  const clear = clearPicture({ route }, found.first_ms);
+  const picture = compare({
+    before: clear && imageUrl("reference", camera.id, clear),
     src: imageUrl("picture", camera.id, found.seen_ms),
     alt: "Newest picture of the walking route, with a yellow box around the possible obstruction",
     box: found.box,
-    onerror: () => picture.remove(), // deleted after 7 days
+    onerror: () => [picture, hint].forEach((el) => el.remove()), // deleted after 7 days
   });
+  const hint = element("p", { className: "hint", hidden: !clear }, "Drag across the picture to compare it with your clear route.");
   return element(
     "section",
     { className: "card" },
     task ? taskTag(task) : tag("Possible obstruction", "alert", "attention"),
     ...(route.where ? [element("h3", {}, route.where)] : []),
     picture,
+    hint,
     element("p", {}, `Here since ${when(found.first_ms)}. Last seen ${when(found.seen_ms)}.`),
     ...whatNow(found, family),
     element("div", { className: "actions" }, link("Open the route", routeLink(camera, route), "secondary")),
@@ -95,13 +105,105 @@ function overall(states) {
   return { ...state, text: `${route.where}. ${state.text}` };
 }
 
+/** The days in a row without anything flagged, with the last seven as dots. */
+function streak(findings, sinceMs) {
+  const since = quietSince(findings, sinceMs);
+  const days = since === null ? 0 : daysBetween(since, Date.now());
+  if (days < 1) return [];
+  const week = element("ul", { className: "week", ariaHidden: "true" });
+  for (let back = 6; back >= 0; back--) {
+    const day = addDays(Date.now(), -back);
+    const letter = new Date(day).toLocaleDateString(undefined, { weekday: "narrow" });
+    week.append(element("li", {}, letter, element("span", { className: `dot ${dayState(day, findings, sinceMs)}` })));
+  }
+  const date = new Date(since).toLocaleDateString(undefined, { month: "long", day: "numeric" });
+  return [
+    element(
+      "section",
+      { className: "card streak" },
+      element("span", { className: "number" }, days > HISTORY_DAYS ? `${HISTORY_DAYS}+` : String(days)),
+      element("div", {}, element("h2", {}, days === 1 ? "day clear" : "days clear"), element("p", {}, `Nothing flagged since ${date}.`)),
+      week,
+    ),
+  ];
+}
+
+const ENDED = { cleared: "Cleared", dismissed: "Not an obstruction", restarted: "Watching restarted", removed: "Route removed" };
+
+function recent(findings) {
+  if (!findings.length) return [];
+  const rows = findings.slice(0, 4).map((f) =>
+    row("/history", f.ended ? "check" : "alert", sentence(when(f.flagged_ms)), `${f.where ? `${f.where}. ` : ""}${f.ended ? `${ENDED[f.ended]} ${when(f.ended_ms)}` : "Still there"}`),
+  );
+  return [element("h2", {}, "Recent history"), element("ul", { className: "rows" }, ...rows)];
+}
+
+let pictureOpen = false; // in simple view
+
+/** Simple view: how it is, in one look, and one thing to press. */
+function simpleHome(state, place) {
+  const signs = { clear: "check", attention: "alert", problem: "camera", setup: "route", waiting: "history" };
+  const parts = [
+    element("div", { className: `sign ${state.kind}` }, icon(signs[state.kind])),
+    element("h1", {}, state.title),
+    element("p", {}, state.text),
+  ];
+  const checkAgain = button("Check again", async () => {
+    await refresh();
+    if ($("message").hidden) say("This is the latest.", "");
+  });
+  const found = place?.route.status?.obstructions[0];
+  if (state.kind === "setup") parts.push(link("Start setup", "/setup"));
+  else if (state.kind === "problem") parts.push(link("Go to the route", "/routes"));
+  else if (found && !pictureOpen) {
+    const open = () => {
+      pictureOpen = true;
+      refresh();
+    };
+    parts.push(button("Show me where", open));
+  } else if (found) {
+    const picture = stage({
+      src: imageUrl("picture", place.camera.id, found.seen_ms),
+      alt: "Newest picture of the walking route, with a yellow box around the possible obstruction",
+      box: found.box,
+      onerror: () => picture.replaceWith(element("p", {}, "The picture is no longer available.")),
+    });
+    parts.push(picture, checkAgain);
+  } else parts.push(checkAgain);
+  return element("div", { className: "simple-home" }, ...parts);
+}
+
+let drawn = false; // whether the page has shown something yet
+
+function put(content, title, cleared) {
+  const change = () => {
+    $("home").replaceChildren(content);
+    if (cleared) celebrate($("home"));
+  };
+  if (drawn) swap(change);
+  else change();
+  drawn = true;
+  // Read out by screen readers, but only when it's news.
+  const news = cleared ? `Cleared. ${title}` : title;
+  if ($("status").textContent !== news) $("status").textContent = news;
+}
+
 async function show() {
-  const [{ cameras }, { findings }, family] = await Promise.all([api("/api/cameras"), api("/api/history"), api("/api/tasks")]);
+  const [{ cameras }, { findings, since_ms }, family] = await Promise.all([api("/api/cameras"), api("/api/history"), api("/api/tasks")]);
   const places = cameras.flatMap((camera) => camera.routes.map((route) => ({ camera, route, state: routeState({ route }) })));
   const states = [...places].sort((a, b) => URGENCY.indexOf(a.state.kind) - URGENCY.indexOf(b.state.kind));
   const [first] = states;
-  const parts = [first ? hero(overall(states), first.camera) : hero(routeState({ route: null }), cameras.find((c) => c.pictures.length))];
+  const state = first ? overall(states) : routeState({ route: null });
 
+  const cleared = justCleared(findings) && state.kind === "clear";
+  if (state.kind !== "attention") pictureOpen = false;
+  if (SIMPLE) {
+    put(simpleHome(state, first), state.title, cleared);
+    return;
+  }
+
+  const parts = [hero(state)];
+  if (cleared) parts.push(element("p", { className: "note" }, "The spot that was flagged looks clear again."));
   const flagged = states.flatMap(({ camera, route }) =>
     (route.status?.obstructions ?? []).map((found) => attentionCard(camera, route, found, family)),
   );
@@ -123,7 +225,10 @@ async function show() {
       element("ul", { className: "rows" }, ...rows, row("/history", "history", "History", lastFinding(findings))),
     );
   }
-  $("home").replaceChildren(...parts);
+  const quiet = states.every(({ state }) => state.kind === "clear") ? streak(findings, since_ms) : [];
+  const side = [...quiet, ...recent(findings)];
+  const columns = [element("div", {}, ...parts), ...(side.length ? [element("aside", {}, ...side)] : [])];
+  put(element("div", { className: side.length ? "columns" : "" }, ...columns), state.title, cleared);
 }
 
 async function refresh() {
@@ -131,13 +236,10 @@ async function refresh() {
     await show();
     say("");
   } catch (error) {
-    if (!$("home").querySelector(".hero")) $("home").replaceChildren();
+    if (!drawn) $("home").replaceChildren();
     say(error.message);
   }
 }
 
-refresh();
-// Coming back to the tab later should show how things are now.
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refresh();
-});
+await refresh();
+live(refresh);
