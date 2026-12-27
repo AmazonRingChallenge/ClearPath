@@ -388,3 +388,11 @@ a.row:active > .icon:last-child { transform: translateX(.375rem); }
 @media (prefers-reduced-transparency: reduce) {
   .tabs, .hero > div { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
+
+/* ── Several routes, cameras and homes ── */
+.stage #others polygon { fill: none; stroke-width: 2; stroke-dasharray: 6 5; opacity: .8; }
+button.row { justify-content: flex-start; border-radius: 0; background: none; box-shadow: none; font-weight: inherit; text-align: left; }
+button.row:hover { background: rgb(var(--tint) / .06); }
+.row.warn > .icon:first-child { color: var(--amber); background: var(--amber-soft); }
+button.row.lively:is(:hover, :active) { transform: none; }
+.camera + .camera { margin-top: 2.5rem; }

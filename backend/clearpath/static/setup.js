@@ -1,12 +1,12 @@
 // Guided setup on /routes: moves the progress bar as routes.js goes from one step to the next.
 import { $ } from "./app.js";
 
-const STEPS = { pick: 1, draw: 2, saved: 3 };
+const STEPS = { pick: 1, draw: 2, route: 3 };
 
 document.addEventListener("clearpath:step", ({ detail }) => {
   const step = STEPS[detail];
   if (!step) return;
-  const saved = detail === "saved";
+  const saved = detail === "route";
   $("setup-next").hidden = !saved;
   $("setup-step").textContent = saved ? "2 of 3 steps done" : `Step ${step} of 3`;
   [...$("setup").querySelectorAll("li")].forEach((item, index) => {

@@ -7,17 +7,20 @@ const ENDINGS = {
   cleared: (f) => `Seen clear ${when(f.ended_ms)}.`,
   dismissed: (f) => `Marked as nothing in the way ${when(f.ended_ms)}.`,
   restarted: (f) => `ClearPath started watching afresh ${when(f.ended_ms)}, because the route or its clear pictures changed.`,
+  removed: (f) => `The route was removed ${when(f.ended_ms)}.`,
 };
 
 const TAGS = {
   cleared: () => tag("Cleared", "check"),
   dismissed: () => tag("Not an obstruction", "check"),
   restarted: () => tag("Watching restarted", "history"),
+  removed: () => tag("Route removed", "history"),
 };
 
-function entry(found, cameraName, camera) {
+function entry(found, cameras) {
+  const route = cameras.find((c) => c.id === found.camera)?.routes.find((r) => r.id === found.route);
   // After "nothing was there" or a new route, the clear picture isn't the one this was compared with.
-  const clear = found.ended === "dismissed" || found.ended === "restarted" ? null : clearPicture(camera, found.first_ms);
+  const clear = found.ended === "dismissed" || found.ended === "restarted" ? null : clearPicture({ route }, found.first_ms);
   const picture = compare({
     before: clear && imageUrl("reference", found.camera, clear),
     now: found.ended ? "Then" : "Now",
@@ -31,7 +34,7 @@ function entry(found, cameraName, camera) {
     "section",
     { className: "card" },
     found.ended ? TAGS[found.ended]() : tag("Still there", "alert", "attention"),
-    element("h3", {}, `${cameraName}Flagged at ${timeOf(found.flagged_ms)}`),
+    element("h3", {}, `${found.where ? `${found.where}: flagged` : "Flagged"} at ${timeOf(found.flagged_ms)}`),
     element(
       "p",
       {},
@@ -120,11 +123,7 @@ function cell(day, data, state, change) {
 // ── The list ─────────────────────────────────────────────────────────────
 
 function list(data, cameras, state, change) {
-  const card = (found) => {
-    const index = cameras.findIndex((c) => c.id === found.camera);
-    const name = cameras.length > 1 && index >= 0 ? `Camera ${index + 1}: ` : "";
-    return entry(found, name, cameras[index]);
-  };
+  const card = (found) => entry(found, cameras);
   if (state.day !== null) {
     return [
       element("h2", {}, sentence(dayName(state.day))),

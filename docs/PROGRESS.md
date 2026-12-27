@@ -70,6 +70,8 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Family access: invite by link, choose what each person sees, remove at any time | Built and tested, not yet on staging |
 | Guided setup, before and after pictures, calendar, clear streak, live home page, simple view, light mode, text size, home-screen app | Built and tested, not yet on staging |
 | Tasks: say who is taking care of a possible obstruction, or mark it as moved | Built and tested, not yet on staging |
+| Several routes per camera, named cameras, turning a camera off | Built and tested, not yet on staging |
+| Several homes in one view for a helper | Built and tested, not yet on staging |
 
 ## Ring developer app
 
@@ -94,6 +96,7 @@ Newest first.
 | Date | What happened |
 |---|---|
 | 2026-12-27 | Guided setup and the polish list built: two-column layout, before and after slider, home-screen app, calendar, streak, live updates, simple view, light mode and text size. |
+| 2026-12-27 | Several routes, cameras and homes built. Existing routes, pictures and history carry over unchanged. |
 | 2026-12-27 | Jason's ClearPath logo, redrawn as a vector in the app's orange, added to the pages, browser tab, phone home-screen icon and emails. |
 | 2026-12-26 | New look, home page and history built, then changed to a dark smart-home style with hover and press effects. |
 | 2026-12-26 | Account deletion inside ClearPath built. |

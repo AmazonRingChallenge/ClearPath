@@ -248,8 +248,8 @@ def test_pictures_that_cannot_be_compared_change_nothing(home):
 
 def test_repeated_and_late_pictures_are_skipped(home):
     home.see(5, picture(BOX))
-    assert home.see(5, picture(BOX)) is None
-    assert home.see(3, picture()) is None
+    assert home.see(5, picture(BOX)) == []
+    assert home.see(3, picture()) == []
     assert home.things[0].sightings == 1
 
 
@@ -300,14 +300,14 @@ def test_two_workers_at_once_do_not_lose_an_update(home, monkeypatch):
 
 def test_nothing_is_kept_after_removal(home, monkeypatch):
     home.store.linked.clear()
-    assert home.see(1, picture(BOX)) is None
+    assert home.see(1, picture(BOX)) == []
     assert home.store.watches == {} and home.store.routes == {}
 
 
 def test_no_route_or_unreadable_picture_is_skipped(home):
-    assert home.see(1, b"\xff\xd8\xffnot really") is None
+    assert home.see(1, b"\xff\xd8\xffnot really") == []
     home.store.routes.clear()
-    assert home.see(2, picture(BOX)) is None
+    assert home.see(2, picture(BOX)) == []
 
 
 # ── From the camera to the finder ─────────────────────────────────────────

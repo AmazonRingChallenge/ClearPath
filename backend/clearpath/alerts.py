@@ -114,11 +114,11 @@ def tell_family(store: Store, emails: EmailSender, base_url: str, watch: RouteWa
     for member in store.list_members(watch.account_id):
         if not wants_alerts(member) or watch.camera not in member.cameras:
             continue
-        things = news(watch, member.alerted.get(watch.camera, 0))
+        things = news(watch, member.alerted.get(watch.key, 0))
         if not things or now - member.alert_sent_at < member.alert_days * DAY_SECONDS:
             continue
         ids = {"account_id": watch.account_id, "member": member.member_id}
-        alerted = {**member.alerted, watch.camera: max(t.flagged_ms for t in things)}
+        alerted = {**member.alerted, watch.key: max(t.flagged_ms for t in things)}
         # Saved before sending, so two pictures handled at the same time can't both send.
         if not store.claim_family_alert(member, now, alerted):
             continue
@@ -158,7 +158,7 @@ class ObstructionAlerts:
             before = self.store.get_alerts(watch.account_id)
             if before is None or not before.enabled or not before.email:
                 return False
-            told = before.alerted.get(watch.camera, 0)
+            told = before.alerted.get(watch.key, 0)
             # Only things the newest picture shows, so the email is true when it's sent.
             things = news(watch, told)
             if not things:
@@ -167,7 +167,7 @@ class ObstructionAlerts:
                 log.info("alert on hold: too soon after the last one", extra=ids)
                 return False
             newest = max(t.flagged_ms for t in things)
-            claim = replace(before, last_sent_at=now, alerted={**before.alerted, watch.camera: newest})
+            claim = replace(before, last_sent_at=now, alerted={**before.alerted, watch.key: newest})
             # Saved before sending, so two pictures handled at the same time can't both send.
             if self.store.put_alerts(claim):
                 break
@@ -178,15 +178,15 @@ class ObstructionAlerts:
         if self.emails.send(obstruction_email(claim, things, self.base_url)):
             log.info("alert sent", extra={**ids, "things": len(things)})
             return True
-        self._undo(before, claim, watch.camera)
+        self._undo(before, claim, watch.key)
         return False
 
-    def _undo(self, before: AlertSettings, claim: AlertSettings, camera: str) -> None:
+    def _undo(self, before: AlertSettings, claim: AlertSettings, route_key: str) -> None:
         """The email wasn't accepted. Put the claim back so the next picture tries again."""
         for _ in range(5):
             current = self.store.get_alerts(before.account_id)
             if current is None or current.last_sent_at != claim.last_sent_at:
                 return
-            alerted = {**current.alerted, camera: before.alerted.get(camera, 0)}
+            alerted = {**current.alerted, route_key: before.alerted.get(route_key, 0)}
             if self.store.put_alerts(replace(current, last_sent_at=before.last_sent_at, alerted=alerted)):
                 return

@@ -14,8 +14,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .family import current_family_session
-from .pages import NAV, PRIVATE, load, render, settings_list, signed_out
+from .family import current_homes
+from .pages import NAV, PRIVATE, icon, load, render, settings_list, signed_out
+from .places import Places
 from .sessions import Session, current_session, renew, session_required
 from .setup import leave_setup
 from .store import FINDING_DAYS, Store
@@ -37,10 +38,13 @@ def create_router(store: Store) -> APIRouter:
     @router.get("/", response_class=HTMLResponse)
     def home_page(request: Request) -> Response:
         if current_session(store, request) is None:
-            if current_family_session(store, request):
+            if current_homes(store, request):
                 return RedirectResponse("/shared", status_code=303)
             return render("A clear path through home", welcome)
-        response = show(request, "Home", home, "home", ["home.js"], wide=True)
+        homes = len(current_homes(store, request))
+        label = "The home you help with" if homes == 1 else f"The {homes} homes you help with"
+        helping = f'<p><a class="button secondary" href="/shared">{icon("family")}{label}</a></p>' if homes else ""
+        response = show(request, "Home", home.replace("{helping}", helping), "home", ["home.js"], wide=True)
         leave_setup(response)
         return response
 
@@ -59,13 +63,16 @@ def create_router(store: Store) -> APIRouter:
     def history_data(session: Annotated[Session, Depends(session_required(store))], response: Response) -> dict:
         response.headers.update(PRIVATE)
         account_id = session.account.account_id
-        watched = [r.first_saved_at or r.updated_at for r in store.list_routes(account_id)]
+        places = Places(store, account_id)
+        watched = [r.first_saved_at or r.updated_at for r in places.routes]
         return {
             "since_ms": min(watched) * 1000 if watched else None,  # when watching began
             "findings": [
                 {
                     "id": f.id,
                     "camera": f.camera,
+                    "route": f.route_id,
+                    "where": places.where(f.camera, f.route_id),  # "" when there is only one route
                     "box": f.box,
                     "first_ms": f.first_ms,
                     "flagged_ms": f.flagged_ms,
@@ -85,7 +92,8 @@ def create_router(store: Store) -> APIRouter:
         routes = store.list_routes(account_id)
         state = [
             routes,
-            [store.get_watch(account_id, r.camera) for r in routes],
+            [store.get_watch(account_id, r.camera, r.route_id) for r in routes],
+            sorted(store.list_cameras(account_id), key=lambda c: c.camera),
             store.list_findings(account_id),
             sorted(store.list_tasks(account_id), key=lambda t: t.finding_id),
             [(m.member_id, m.name, bool(m.joined_at)) for m in store.list_members(account_id)],
