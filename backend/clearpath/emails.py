@@ -20,10 +20,11 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .config import Settings
+from .i18n import current_language, later, t
 
 log = logging.getLogger(__name__)
 
-NOT_MEDICAL = (
+NOT_MEDICAL = later(
     "ClearPath is not a medical device and does not prevent falls. "
     "It points out possible obstructions so they can be checked."
 )
@@ -118,7 +119,7 @@ def make_email_sender(settings: Settings) -> EmailSender | None:
 
 # Mail apps drop <style> blocks and custom fonts, so styles are inline and kept to basics.
 _HTML = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{subject}</title></head>
 <body style="margin:0;padding:0;background:{background}">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
@@ -145,7 +146,8 @@ def compose(
     unsubscribe_url: str | None = None,
     site: str | None = None,  # ClearPath's public address, where the logo is. Without it the name is written out.
 ) -> Email:
-    """An email in ClearPath's look, as text and HTML. Everything passed in is plain text."""
+    """An email in ClearPath's look, as text and HTML. Everything passed in is plain text, already in
+    the language of whoever gets it."""
 
     def paragraph(text: str) -> str:
         return f'<p style="margin:0 0 16px">{html.escape(text)}</p>\n'
@@ -164,7 +166,7 @@ def compose(
     lines += after_button
 
     foot = []
-    for line in (*footer, NOT_MEDICAL):
+    for line in (*footer, t(NOT_MEDICAL)):
         if isinstance(line, tuple):
             label, url = line
             foot.append(f'<a href="{html.escape(url)}" style="color:{_COLORS["muted"]}">{html.escape(label)}</a>')
@@ -180,6 +182,7 @@ def compose(
             f'style="display:block;border:0">'
         )
     page = _HTML.format(
+        language=current_language(),
         logo=logo,
         subject=html.escape(subject),
         heading=html.escape(subject),

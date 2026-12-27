@@ -1,5 +1,5 @@
 // The Display page: a choice shows straight away, and is saved for the next pages.
-import { $, say } from "./app.js";
+import { $, say, t } from "./app.js";
 
 const form = $("display");
 form.onchange = async () => {
@@ -8,8 +8,8 @@ form.onchange = async () => {
   try {
     const res = await fetch(form.action, { method: "POST", body: new URLSearchParams(choices) });
     if (!res.ok) throw new Error();
-    say("Saved.", "");
+    say(t("Saved."), "");
   } catch {
-    say("That couldn't be saved. Check your internet connection and try again.");
+    say(t("That couldn't be saved. Check your internet connection and try again."));
   }
 };

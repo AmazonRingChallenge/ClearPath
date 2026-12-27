@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 
 from fastapi import Request, Response
 
+from .i18n import remember_language, t
 from .sessions import forget_devices
 from .store import FINDING_DAYS, Finding, Member, Store, Task
 
@@ -225,6 +226,7 @@ def current_family_session(store: Store, request: Request, home: str = "") -> Fa
 def renew(store: Store, response: Response, homes: list[FamilySession]) -> None:
     for home in homes:
         store.put_family_session(home.member.account_id, home.member.member_id, home.token_hash, SESSION_SECONDS)
+        remember_language(store, home.member.account_id, home.member.member_id)
     _set_cookie(response, [h.entry for h in homes])
 
 
@@ -272,20 +274,20 @@ def task_view(finding: Finding, task: Task | None, member_ids: Iterable[str]) ->
 def change_task(store: Store, finding: Finding, action: str, by: str) -> TaskView:
     """`action` is handle, release or resolve. `by` is a member id, or RESIDENT."""
     if finding.ended_ms:
-        raise TaskConflict("This spot already looks clear again.")
+        raise TaskConflict(t("This spot already looks clear again."))
     members = {m.member_id: m for m in store.list_members(finding.account_id)}
     for _ in range(3):  # two people can press at the same time
         task = store.get_task(finding.account_id, finding.id)
         now = task_view(finding, task, members)
         if now.state == "resolved":
-            raise TaskConflict("Someone already marked this as moved. ClearPath will check the next picture.")
+            raise TaskConflict(t("Someone already marked this as moved. ClearPath will check the next picture."))
         if action == "handle" and now.state == "handling":
             if now.by == by:
                 return now
-            name = members[now.by].name if now.by in members else "The resident"
-            raise TaskConflict(f"{name} is already taking care of this.")
+            name = members[now.by].name if now.by in members else t("The resident")
+            raise TaskConflict(t("{name} is already taking care of this.", name=name))
         if action == "release" and (now.state != "handling" or by not in (now.by, RESIDENT)):
-            raise TaskConflict("You're not the one taking care of this right now.")
+            raise TaskConflict(t("You're not the one taking care of this right now."))
         version = task.version if task else 0
         new = Task(
             account_id=finding.account_id,
@@ -300,4 +302,4 @@ def change_task(store: Store, finding: Finding, action: str, by: str) -> TaskVie
         )
         if store.put_task(new, expected_version=version):
             return task_view(finding, new, members)
-    raise TaskConflict("Someone else changed this at the same moment. Please try again.")
+    raise TaskConflict(t("Someone else changed this at the same moment. Please try again."))

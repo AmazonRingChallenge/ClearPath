@@ -13,6 +13,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from .family import task_view
+from .i18n import t
 from .store import RESIDENT_ID, Member, RouteWatch, Store, WatchedThing
 
 DEFAULT_ZONE = "America/New_York"
@@ -38,7 +39,9 @@ def local(seconds: int, zone: str) -> datetime:
 
 def clock(seconds: int, zone: str) -> str:
     """7:05 PM"""
-    return f"{local(seconds, zone):%I:%M %p}".lstrip("0")
+    moment = local(seconds, zone)
+    time = f"{moment:%I:%M}".lstrip("0")
+    return t("{time} AM", time=time) if moment.hour < 12 else t("{time} PM", time=time)
 
 
 def is_night(seconds: int, zone: str) -> bool:

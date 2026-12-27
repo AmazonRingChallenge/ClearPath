@@ -11,6 +11,7 @@ finishing ends it. Nothing is stored about setup itself: what's done is read fro
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
+from .i18n import t
 from .pages import NAV, SETUP_COOKIE, icon, load, render, signed_out
 from .sessions import current_session, renew
 from .store import Store
@@ -28,7 +29,6 @@ def _done(done: bool, yes: str, no: str, link: str, action: str) -> str:
 
 def create_router(store: Store) -> APIRouter:
     router = APIRouter()
-    welcome, finished = load("setup.html"), load("setup-done.html")
 
     @router.get("/setup", response_class=HTMLResponse)
     def setup_page(request: Request) -> HTMLResponse:
@@ -36,10 +36,10 @@ def create_router(store: Store) -> APIRouter:
         if session is None:
             return signed_out()
         has_route = bool(store.list_routes(session.account.account_id))
-        body = welcome.replace("{start}", "/alerts" if has_route else "/routes")
-        body = body.replace("{label}", "Continue with alerts" if has_route else "Start")
+        body = load("setup.html").replace("{start}", "/alerts" if has_route else "/routes")
+        body = body.replace("{label}", t("Continue with alerts") if has_route else t("Start"))
         body = body.replace("{done}", ' class="done"' if has_route else "")
-        response = render("Set up ClearPath", body)
+        response = render(t("Set up ClearPath"), body)
         # Until the browser closes, so an unfinished setup doesn't follow anyone around.
         response.set_cookie(SETUP_COOKIE, "1", path="/", secure=True, httponly=True, samesite="lax")
         renew(store, response, session)
@@ -53,12 +53,14 @@ def create_router(store: Store) -> APIRouter:
         account_id = session.account.account_id
         alerts = store.get_alerts(account_id)
         has_route = bool(store.list_routes(account_id))
-        items = _done(has_route, "Your walking route is marked.", "Your walking route isn't marked yet.", "/setup", "Mark it")
-        items += _done(
-            bool(alerts and alerts.enabled), "Email alerts are on.", "Email alerts are off.", "/alerts", "Turn them on"
+        items = _done(
+            has_route, t("Your walking route is marked."), t("Your walking route isn't marked yet."), "/setup", t("Mark it")
         )
-        title = "You're all set" if has_route else "Almost there"
-        body = finished.replace("{title}", title).replace("{items}", items)
+        items += _done(
+            bool(alerts and alerts.enabled), t("Email alerts are on."), t("Email alerts are off."), "/alerts", t("Turn them on")
+        )
+        title = t("You're all set") if has_route else t("Almost there")
+        body = load("setup-done.html").replace("{title}", title).replace("{items}", items)
         response = render(title, body.replace("{scene}", "clear" if has_route else "waiting"), nav=NAV)
         leave_setup(response)
         return response

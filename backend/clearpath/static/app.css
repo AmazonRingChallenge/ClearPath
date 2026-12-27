@@ -63,6 +63,8 @@ body::before {
 .brand { flex: none; }
 .brand img { display: block; }
 footer { margin-top: 2.5rem; padding-bottom: 2rem; color: var(--muted); font-size: 1rem; }
+footer .languages { display: inline; }
+footer .languages button { min-height: 2.5rem; margin-left: 1rem; font-size: 1rem; font-weight: 500; color: inherit; }
 .skip { position: absolute; left: -99rem; }
 .skip:focus { left: 1rem; top: 1rem; z-index: 20; padding: .75rem 1rem; background: var(--solid); }
 

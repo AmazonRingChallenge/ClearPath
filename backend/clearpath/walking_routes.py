@@ -31,10 +31,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from .family import clean_name
+from .i18n import t
 from .images import ImageStore
 from .limits import limits_for
 from .pages import NAV, PRIVATE, load, render, signed_out
-from .places import DEFAULT_ROUTE, Places, forget_route
+from .places import DEFAULT_ROUTE, Places, forget_route, shown
 from .sessions import Session, current_session, renew, session_required, sign_out
 from .store import FIRST_ROUTE, Camera, RouteWatch, Store, WalkingRoute
 from .things import phrase
@@ -102,16 +103,16 @@ def route_problem(points: list[Point]) -> str | None:
     """Why this shape can't be a route, in words for the resident. None if it's fine."""
     # Written so that NaN fails too.
     if not all(0 <= x <= 1 and 0 <= y <= 1 for x, y in points):
-        return "Keep every corner inside the picture."
+        return t("Keep every corner inside the picture.")
     if any(y < TOP_BAND for _, y in points):
-        return "Keep the route below the shaded strip at the top of the picture."
+        return t("Keep the route below the shaded strip at the top of the picture.")
     n = len(points)
     edges = [(points[i], points[(i + 1) % n]) for i in range(n)]
     if any(_cross(*edges[i], *edges[j]) for i in range(n) for j in range(i + 1, n)):
-        return "The edges of the route cross each other. Move the corners so they don't."
+        return t("The edges of the route cross each other. Move the corners so they don't.")
     area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in edges)) / 2
     if area < MIN_AREA:
-        return "The route is too small. Move the corners apart so it covers the floor people walk on."
+        return t("The route is too small. Move the corners apart so it covers the floor people walk on.")
     return None
 
 
@@ -143,7 +144,7 @@ def _status(route: WalkingRoute, watch: RouteWatch | None) -> dict | None:
 def _route(route: WalkingRoute, watch: RouteWatch | None) -> dict:
     return {
         "id": route.route_id,
-        "name": route.name or DEFAULT_ROUTE,
+        "name": shown(route.name or DEFAULT_ROUTE),
         "taken_ms": route.taken_ms,
         "points": route.points,
         "also_clear": route.also_clear,
@@ -153,7 +154,7 @@ def _route(route: WalkingRoute, watch: RouteWatch | None) -> dict:
 
 def _check_camera(camera: str) -> str:
     if not _CAMERA.fullmatch(camera):
-        raise HTTPException(404, "Camera not found.")
+        raise HTTPException(404, t("Camera not found."))
     return camera
 
 
@@ -161,24 +162,23 @@ def _check_name(name: str) -> str:
     # The same rule as for people's names, because these can be in emails too.
     cleaned = clean_name(name)
     if cleaned is None:
-        raise HTTPException(422, "Check the name. Use letters and spaces, up to 40 characters.")
+        raise HTTPException(422, t("Check the name. Use letters and spaces, up to 40 characters."))
     return cleaned
 
 
 def require_json(request: Request) -> None:
     # Another website can't send this type without permission, which we never give.
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-        raise HTTPException(415, "Send JSON.")
+        raise HTTPException(415, t("Send JSON."))
 
 
 def create_router(store: Store, images: ImageStore | None) -> APIRouter:
     router = APIRouter()
-    page_html = load("routes.html")
 
     def require_images() -> ImageStore:
         if images is None:
             log.error("CLEARPATH_IMAGES_BUCKET is not set, so pictures can't be shown")
-            raise HTTPException(503, "Pictures aren't available right now.")
+            raise HTTPException(503, t("Pictures aren't available right now."))
         return images
 
     def all_places(images: ImageStore, account_id: str) -> Places:
@@ -189,14 +189,14 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         for route in store.list_routes(account_id):
             if (route.camera, route.route_id) == wanted:
                 return route
-        raise HTTPException(404, "This route isn't there any more. Reload the page to see your routes.")
+        raise HTTPException(404, t("This route isn't there any more. Reload the page to see your routes."))
 
     def still_linked(account_id: str, images: ImageStore) -> None:
         if store.get_linked(account_id) is None:
             # The resident removed ClearPath while this was saving. Keep nothing.
             store.delete_account(account_id)
             images.delete_account(account_id)
-            raise HTTPException(401, "Please sign in again.")
+            raise HTTPException(401, t("Please sign in again."))
 
     def drop_references(images: ImageStore, account_id: str, camera: str, pictures: set[int]) -> None:
         """Delete approved pictures, except those another route on this camera also uses."""
@@ -210,7 +210,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         if images.get_reference(account_id, camera, taken_ms) is None:
             content = images.get_picture(account_id, camera, taken_ms)
             if content is None:
-                raise HTTPException(404, "This picture is no longer available. Please choose another one.")
+                raise HTTPException(404, t("This picture is no longer available. Please choose another one."))
             images.put_reference(account_id, camera, taken_ms, content)
 
     def put_route(images: ImageStore, route: WalkingRoute, dismissed_ms: int | None = None) -> None:
@@ -234,7 +234,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         session = current_session(store, request)
         if session is None:
             return signed_out()
-        response = render("Walking route", page_html, active="route", nav=NAV, scripts=["routes.js"])
+        response = render(t("Walking route"), load("routes.html"), active="route", nav=NAV, scripts=["routes.js"])
         renew(store, response, session)
         return response
 
@@ -280,12 +280,12 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         account_id, camera = session.account.account_id, _check_camera(body.camera)
         places = all_places(images, account_id)
         if camera not in places.cameras:
-            raise HTTPException(404, "Camera not found.")
-        choice = places.choices.get(camera) or Camera(account_id, camera, places.camera(camera))
+            raise HTTPException(404, t("Camera not found."))
+        choice = places.choices.get(camera) or Camera(account_id, camera, places.stored_camera(camera))
         if body.name is not None:
             name = _check_name(body.name)
             if any(places.camera(c) == name for c in places.cameras if c != camera):
-                raise HTTPException(409, "Another camera already has this name.")
+                raise HTTPException(409, t("Another camera already has this name."))
             choice = replace(choice, name=name)
         if body.off is not None:
             choice = replace(choice, off=body.off)
@@ -302,11 +302,11 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
             images.delete_camera(account_id, camera)
         still_linked(account_id, images)
         log.info("camera changed", extra={"account_id": account_id, "camera": camera, "off": choice.off})
-        return {"id": camera, "name": choice.name, "off": choice.off}
+        return {"id": camera, "name": shown(choice.name), "off": choice.off}
 
     def jpeg(content: bytes | None) -> Response:
         if content is None:
-            raise HTTPException(404, "This picture is no longer available.")
+            raise HTTPException(404, t("This picture is no longer available."))
         return Response(content, media_type="image/jpeg", headers=PRIVATE)
 
     @router.get("/api/picture")
@@ -321,7 +321,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
     def save_route(session: SignedIn, images: Images, body: RouteInput) -> dict:
         account_id, camera = session.account.account_id, _check_camera(body.camera)
         if not body.approved:
-            raise HTTPException(422, "Please confirm that the route is clear in this picture.")
+            raise HTTPException(422, t("Please confirm that the route is clear in this picture."))
         points = [(round(x, 4), round(y, 4)) for x, y in body.points]
         if problem := route_problem(points):
             raise HTTPException(422, problem)
@@ -330,22 +330,22 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         places, now = all_places(images, account_id), int(time.time())
         choice = places.choices.get(camera)
         if choice and choice.off:
-            raise HTTPException(409, "This camera is turned off in ClearPath. Turn it on first.")
+            raise HTTPException(409, t("This camera is turned off in ClearPath. Turn it on first."))
         others = places.on(camera)
         current = next((r for r in others if r.route_id == body.route), None)
         if current is None:
             limits = limits_for(session.account)
             if body.route not in (NEW_ROUTE, FIRST_ROUTE):
-                raise HTTPException(404, "This route isn't there any more. Reload the page to see your routes.")
+                raise HTTPException(404, t("This route isn't there any more. Reload the page to see your routes."))
             if len(others) >= limits.routes_per_camera or len(places.routes) >= limits.routes:
-                raise HTTPException(409, "You've reached the number of routes ClearPath can watch. Remove one first.")
+                raise HTTPException(409, t("You've reached the number of routes ClearPath can watch. Remove one first."))
             route_id = secrets.token_hex(4) if body.route == NEW_ROUTE else FIRST_ROUTE
             current = WalkingRoute(
                 account_id, camera, body.taken_ms, points, now, [], route_id, places.new_route(camera), int(time.time() * 1000)
             )
         others = [r for r in others if r.route_id != current.route_id]
-        if name and any((r.name or DEFAULT_ROUTE) == name for r in others):
-            raise HTTPException(409, "Another route on this camera already has this name.")
+        if name and any(shown(r.name or DEFAULT_ROUTE) == name for r in others):
+            raise HTTPException(409, t("Another route on this camera already has this name."))
 
         keep_reference(images, account_id, camera, body.taken_ms)
         # The other approved pictures show the same view, so they stay while only the drawing changes.
@@ -363,7 +363,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         for used in {camera, *(r.camera for r in places.routes)}:
             # From here on "Camera 1" stays the same camera, whichever others are added.
             if used not in places.choices:
-                store.put_camera(Camera(account_id, used, places.camera(used)))
+                store.put_camera(Camera(account_id, used, places.stored_camera(used)))
         log.info("walking route saved", extra={"account_id": account_id, "camera": camera, "corners": len(points)})
         return _route(route, None)
 
@@ -372,8 +372,8 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         account_id = session.account.account_id
         route, name = find_route(account_id, body), _check_name(body.name)
         others = [r for r in store.list_routes(account_id) if r.camera == route.camera and r.key != route.key]
-        if any((r.name or DEFAULT_ROUTE) == name for r in others):
-            raise HTTPException(409, "Another route on this camera already has this name.")
+        if any(shown(r.name or DEFAULT_ROUTE) == name for r in others):
+            raise HTTPException(409, t("Another route on this camera already has this name."))
         route = replace(route, name=name)
         store.put_route(route)
         still_linked(account_id, images)
@@ -394,7 +394,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         shows ClearPath that it's still clear, and what it had found is forgotten."""
         account_id, camera = session.account.account_id, _check_camera(body.camera)
         if not body.approved:
-            raise HTTPException(422, "Please confirm that nothing is in the way in this picture.")
+            raise HTTPException(422, t("Please confirm that nothing is in the way in this picture."))
         route = find_route(account_id, body)
         keep_reference(images, account_id, camera, body.taken_ms)
         others = [ms for ms in route.also_clear if ms != body.taken_ms]
@@ -411,7 +411,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         account_id, camera = session.account.account_id, _check_camera(body.camera)
         route = find_route(account_id, body)
         if body.taken_ms not in route.also_clear:
-            raise HTTPException(404, "This picture was already removed.")
+            raise HTTPException(404, t("This picture was already removed."))
         others = [ms for ms in route.also_clear if ms != body.taken_ms]
         route = replace(route, also_clear=others, updated_at=int(time.time()), first_saved_at=route.first_saved_at or route.updated_at)
         put_route(images, route)

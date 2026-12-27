@@ -1,21 +1,21 @@
 // History: what was flagged, newest day first, and a calendar to pick a day from.
-import { $, api, button, dayName, element, icon, imageUrl, say, sentence, swap, tag, timeOf, when } from "./app.js";
+import { $, api, button, dayName, element, icon, imageUrl, say, locale, sentence, swap, t, tag, timeOf, when } from "./app.js";
 import { clearPicture, compare } from "./compare.js";
 import { addDays, dayState, midnight, onDay, real } from "./days.js";
 import { wrong } from "./mistake.js";
 
 const ENDINGS = {
-  cleared: (f) => `Seen clear ${when(f.ended_ms)}.`,
-  dismissed: (f) => `Marked as wrong ${when(f.ended_ms)}.`,
-  restarted: (f) => `ClearPath started watching afresh ${when(f.ended_ms)}, because the route or its clear pictures changed.`,
-  removed: (f) => `The route was removed ${when(f.ended_ms)}.`,
+  cleared: (f) => t("Seen clear {when}.", { when: when(f.ended_ms) }),
+  dismissed: (f) => t("Marked as wrong {when}.", { when: when(f.ended_ms) }),
+  restarted: (f) => t("ClearPath started watching afresh {when}, because the route or its clear pictures changed.", { when: when(f.ended_ms) }),
+  removed: (f) => t("The route was removed {when}.", { when: when(f.ended_ms) }),
 };
 
 const TAGS = {
-  cleared: () => tag("Cleared", "check"),
-  dismissed: () => tag("Not an obstruction", "check"),
-  restarted: () => tag("Watching restarted", "history"),
-  removed: () => tag("Route removed", "history"),
+  cleared: () => tag(t("Cleared"), "check"),
+  dismissed: () => tag(t("Not an obstruction"), "check"),
+  restarted: () => tag(t("Watching restarted"), "history"),
+  removed: () => tag(t("Route removed"), "history"),
 };
 
 function entry(found, cameras, reload) {
@@ -24,22 +24,23 @@ function entry(found, cameras, reload) {
   const clear = found.ended === "dismissed" || found.ended === "restarted" ? null : clearPicture({ route }, found.first_ms);
   const picture = compare({
     before: clear && imageUrl("reference", found.camera, clear),
-    now: found.ended ? "Then" : "Now",
+    now: found.ended ? t("Then") : t("Now"),
     src: imageUrl("picture", found.camera, found.seen_ms),
-    alt: "Picture of the walking route, with a yellow box around the possible obstruction",
+    alt: t("Picture of the walking route, with a yellow box around the possible obstruction"),
     box: found.box,
     onerror: () => details.remove(), // pictures are deleted after 7 days
   });
-  const details = element("details", {}, element("summary", {}, "Show the picture"), picture);
+  const details = element("details", {}, element("summary", {}, t("Show the picture")), picture);
+  const what = [found.where, found.name && sentence(t(found.name))].filter(Boolean).join(", ") || t("Something");
   return element(
     "section",
     { className: "card" },
-    found.ended ? TAGS[found.ended]() : tag("Still there", "alert", "attention"),
-    element("h3", {}, `${[found.where, found.name && sentence(found.name)].filter(Boolean).join(", ") || "Something"} flagged at ${timeOf(found.flagged_ms)}`),
+    found.ended ? TAGS[found.ended]() : tag(t("Still there"), "alert", "attention"),
+    element("h3", {}, t("{what} flagged at {time}", { what, time: timeOf(found.flagged_ms) })),
     element(
       "p",
       {},
-      `First seen ${when(found.first_ms)}. ${found.ended ? ENDINGS[found.ended](found) : `Last seen ${when(found.seen_ms)}.`}`,
+      `${t("First seen {when}.", { when: when(found.first_ms) })} ${found.ended ? ENDINGS[found.ended](found) : t("Last seen {when}.", { when: when(found.seen_ms) })}`,
     ),
     details,
     ...(found.ended === "dismissed" ? [] : [wrong(found, reload)]),
@@ -54,8 +55,8 @@ function empty() {
     element(
       "div",
       {},
-      element("h2", {}, "Nothing flagged so far"),
-      element("p", {}, "When something stays on your walking route, it will be listed here with the times it was seen."),
+      element("h2", {}, t("Nothing flagged so far")),
+      element("p", {}, t("When something stays on your walking route, it will be listed here with the times it was seen.")),
     ),
   );
 }
@@ -75,10 +76,10 @@ function calendar(data, state, change) {
     go.disabled = by < 0 ? state.month <= monthStart(first) : state.month >= monthStart(Date.now());
     return go;
   };
-  const title = new Date(state.month).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  const title = new Date(state.month).toLocaleDateString(locale, { month: "long", year: "numeric" });
   const start = addDays(state.month, -new Date(state.month).getDay()); // the Sunday on or before the 1st
   const names = [...Array(7).keys()].map((i) => {
-    const name = (weekday) => new Date(addDays(start, i)).toLocaleDateString(undefined, { weekday });
+    const name = (weekday) => new Date(addDays(start, i)).toLocaleDateString(locale, { weekday });
     return element("th", { scope: "col", abbr: name("long") }, name("narrow"));
   });
   const rows = [];
@@ -88,7 +89,7 @@ function calendar(data, state, change) {
     rows.push(element("tr", {}, ...days.map((day) => element("td", {}, ...cell(day, data, state, change)))));
   }
   return [
-    element("div", { className: "month" }, move(-1, "Month before"), element("h2", {}, title), move(1, "Next month")),
+    element("div", { className: "month" }, move(-1, t("Month before")), element("h2", {}, title), move(1, t("Next month"))),
     element(
       "table",
       { className: "calendar" },
@@ -99,8 +100,8 @@ function calendar(data, state, change) {
     element(
       "ul",
       { className: "legend" },
-      element("li", {}, element("span", { className: "dot flagged" }), "Something flagged"),
-      element("li", {}, element("span", { className: "dot quiet" }), "Nothing flagged"),
+      element("li", {}, element("span", { className: "dot flagged" }), t("Something flagged")),
+      element("li", {}, element("span", { className: "dot quiet" }), t("Nothing flagged")),
     ),
   ];
 }
@@ -111,12 +112,12 @@ function cell(day, data, state, change) {
   const number = element("span", { className: day === midnight(Date.now()) ? "today" : "" }, String(new Date(day).getDate()));
   if (kind === "none") return [element("div", { className: "day blank" }, number)];
   if (kind === "quiet") {
-    const text = element("span", { className: "visually-hidden" }, "Nothing flagged");
+    const text = element("span", { className: "visually-hidden" }, t("Nothing flagged"));
     return [element("div", { className: "day" }, number, text, element("span", { className: "dot quiet" }))];
   }
   const pick = button("", () => change({ day: state.day === day ? null : day }));
   pick.append(number, element("span", { className: "dot flagged" }));
-  pick.setAttribute("aria-label", `${sentence(dayName(day))}: something flagged. Show only this day`);
+  pick.setAttribute("aria-label", t("{day}: something flagged. Show only this day", { day: sentence(dayName(day)) }));
   pick.setAttribute("aria-pressed", state.day === day);
   pick.dataset.day = day;
   return [pick];
@@ -130,7 +131,7 @@ function list(data, cameras, state, change, reload) {
     return [
       element("h2", {}, sentence(dayName(state.day))),
       ...real(data.findings).filter((f) => onDay(f, state.day)).map(card),
-      element("div", { className: "actions" }, button("Show every day", () => change({ day: null }), "secondary")),
+      element("div", { className: "actions" }, button(t("Show every day"), () => change({ day: null }), "secondary")),
     ];
   }
   const parts = [];

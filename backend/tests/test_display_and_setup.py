@@ -30,7 +30,7 @@ def test_choices_are_remembered_and_used_on_every_page(home):
     assert saved.status_code == 303 and "max-age=31536000" in cookie and "secure" in cookie
     for path in ("/", "/display", "/install", "/history"):
         assert 'data-theme="light" data-text="large"' in html_tag(browser.get(path)), path
-    assert browser.get("/display").text.count(" checked>") == 3
+    assert browser.get("/display").text.count(" checked>") == 4  # and the language
     # One person's choice never shows up for the next request.
     assert 'data-theme="dark"' in html_tag(home.browser().get("/"))
 

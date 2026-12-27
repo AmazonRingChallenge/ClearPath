@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 from . import family
 from .crypto import mask_email
 from .emails import EmailSender
+from .i18n import t
 from .pages import NAV, PRIVATE, STATIC_DIR, load, render, signed_out
 from .push import Notification, PushSender, usable_address, usable_keys
 from .reminders import Person, email_key, send_to, week
@@ -87,7 +88,6 @@ class Visitor:
 
 def create_router(store: Store, push: PushSender | None, emails: EmailSender | None) -> APIRouter:
     router = APIRouter()
-    page_html = load("notifications.html")
     json_only = [Depends(require_json)]
 
     # ── Saving ──────────────────────────────────────────────────────────────
@@ -103,7 +103,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
             return
         else:
             store.remove_member(person.account_id, person.id)
-        raise HTTPException(401, "Please sign in again.")
+        raise HTTPException(401, t("Please sign in again."))
 
     def change(person: Person, update: Callable[[NotifySettings], NotifySettings], zone: str = "") -> NotifySettings:
         for _ in range(5):
@@ -113,7 +113,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
             if store.put_notify(new):
                 still_allowed(person)
                 return new
-        raise HTTPException(409, "Something else was being saved at the same time. Please try again.")
+        raise HTTPException(409, t("Something else was being saved at the same time. Please try again."))
 
     def state(person: Person) -> dict:
         settings = settings_of(person)
@@ -143,7 +143,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         def visitor(request: Request, response: Response, home: str = "") -> Visitor:
             found = find(request, home)
             if found is None:
-                raise HTTPException(401, "Please sign in again.")
+                raise HTTPException(401, t("Please sign in again."))
             response.headers.update(PRIVATE)
             return found
 
@@ -152,11 +152,11 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
 
         @router.get(f"{prefix}/notifications", response_class=HTMLResponse)
         def page(request: Request, home: str = "") -> Response:
-            return show(request, home, "Phone and reminders", lambda person: page_html, ["notifications.js"])
+            return show(request, home, t("Phone and reminders"), lambda person: load("notifications.html"), ["notifications.js"])
 
         @router.get(f"{prefix}/week", response_class=HTMLResponse)
         def week_page(request: Request, home: str = "") -> Response:
-            return show(request, home, "This week", week_html, [])
+            return show(request, home, t("This week"), week_html, [])
 
         @router.get(api)
         def read(who: Signed) -> dict:
@@ -165,7 +165,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         @router.put(api, dependencies=json_only)
         def choose(who: Signed, body: ChoicesInput) -> dict:
             if body.bedtime_at not in BEDTIMES:
-                raise HTTPException(422, "Choose one of the times in the list.")
+                raise HTTPException(422, t("Choose one of the times in the list."))
             chosen = body.model_dump(exclude={"zone"})
             change(who.person, lambda s: replace(s, **chosen), body.zone)
             log.info("notifications changed", extra={"account_id": who.person.account_id, "person": who.person.id})
@@ -174,9 +174,9 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         @router.put(f"{api}/device", dependencies=json_only)
         def add_device(who: Signed, body: DeviceInput) -> dict:
             if push is None:
-                raise HTTPException(503, "Notifications aren't set up for ClearPath yet.")
+                raise HTTPException(503, t("Notifications aren't set up for ClearPath yet."))
             if not usable_address(body.endpoint) or not usable_keys(body.p256dh, body.auth):
-                raise HTTPException(422, "ClearPath can't send notifications to this browser. Try Chrome, Edge, Firefox or Safari.")
+                raise HTTPException(422, t("ClearPath can't send notifications to this browser. Try Chrome, Edge, Firefox or Safari."))
             person = who.person
             devices = store.list_devices(person.account_id, person.id)
             device = Device(
@@ -203,21 +203,21 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
             person = who.person
             mine = [d for d in store.list_devices(person.account_id, person.id) if d.endpoint == body.endpoint]
             if push is None or not mine:
-                raise HTTPException(409, "Turn notifications on for this device first.")
+                raise HTTPException(409, t("Turn notifications on for this device first."))
 
             def count(settings: NotifySettings) -> NotifySettings:
                 now = int(time.time())
                 recent = [t for t in settings.tests_at if t > now - 24 * 60 * 60]
                 if len(recent) >= TESTS_PER_DAY or (recent and now - recent[-1] < TEST_GAP_SECONDS):
-                    raise HTTPException(429, "That's a lot of tests in a short time. Please wait a little and try again.")
+                    raise HTTPException(429, t("That's a lot of tests in a short time. Please wait a little and try again."))
                 return replace(settings, tests_at=[*recent, now])
 
             change(person, count)
             note = Notification(
-                "Notifications are working", "ClearPath will reach you like this.", f"{prefix}/notifications{person.query}", "test"
+                t("Notifications are working"), t("ClearPath will reach you like this."), f"{prefix}/notifications{person.query}", "test"
             )
             if not send_to(store, push, mine, note):
-                raise HTTPException(502, "The test couldn't be sent. Turn notifications off and on again, then try once more.")
+                raise HTTPException(502, t("The test couldn't be sent. Turn notifications off and on again, then try once more."))
             return {"status": "sent"}
 
     def week_html(person: Person) -> str:
@@ -225,11 +225,14 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         summary = week(store, person, settings.zone, int(time.time()))
         rows = "".join(f'<li class="row"><span>{html.escape(item)}</span></li>' for item in summary.items)
         listing = f'<ul class="rows">{rows}</ul>' if rows else ""
-        whose = f"{html.escape(person.member.home_name)}'s home, the last 7 days" if person.member else "The last 7 days"
-        back = f'<div class="actions"><a class="button secondary" href="{person.page}">Back to ClearPath</a></div>'
+        if person.member:
+            whose = t("{home}'s home, the last 7 days", home=html.escape(person.member.home_name))
+        else:
+            whose = t("The last 7 days")
+        back = f'<div class="actions"><a class="button secondary" href="{person.page}">{t("Back to ClearPath")}</a></div>'
         return (
             f"<h1>{whose}</h1><p>{html.escape(summary.headline)}</p>{listing}"
-            f'<p class="hint">ClearPath only checks when the camera sees movement, and it can miss things.</p>{back}'
+            f'<p class="hint">{t("ClearPath only checks when the camera sees movement, and it can miss things.")}</p>{back}'
         )
 
     def find_resident(request: Request, home: str = "") -> Visitor | None:
@@ -254,7 +257,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         if session is None and homes:
             return RedirectResponse("/shared", status_code=303)  # several homes, and it isn't clear which one
         if session is None:
-            return render("Signed out", load("family-signed-out.html"), status=401)
+            return render(t("Signed out"), load("family-signed-out.html"), status=401)
         response = render(title, body(Person(session.member.account_id, session.member)), scripts=scripts)
         family.renew(store, response, homes)
         return response
@@ -268,7 +271,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
     def set_turns(request: Request, response: Response, body: TurnsInput) -> dict:
         who = find_resident(request)
         if who is None:
-            raise HTTPException(401, "Please sign in again.")
+            raise HTTPException(401, t("Please sign in again."))
         response.headers.update(PRIVATE)
         known = {m.member_id for m in store.list_members(who.person.account_id)}
         order = [m for m in dict.fromkeys(body.order) if m in known]
@@ -295,7 +298,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         return render(title, f'<section class="card"><h1>{title}</h1><p>{text}</p>{form}</section>', status=status)
 
     def old_link() -> HTMLResponse:
-        return note_page("This link doesn't work any more", "You can change your summary in ClearPath.", status=404)
+        return note_page(t("This link doesn't work any more"), t("You can change your summary in ClearPath."), status=404)
 
     @router.get("/weekly/stop", response_class=HTMLResponse)
     def ask_to_stop(a: str = "") -> HTMLResponse:
@@ -304,9 +307,9 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
             return old_link()
         form = (
             f'<form method="post" action="/weekly/stop?a={html.escape(a)}">'
-            '<div class="actions"><button>Stop the summary</button></div></form>'
+            f'<div class="actions"><button>{t("Stop the summary")}</button></div></form>'
         )
-        return note_page("Stop the weekly summary?", "Your other alerts stay as they are.", form)
+        return note_page(t("Stop the weekly summary?"), t("Your other alerts stay as they are."), form)
 
     @router.post("/weekly/stop", response_class=HTMLResponse)
     def stop(a: str = "") -> HTMLResponse:
@@ -314,7 +317,9 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         if person is None:
             return old_link()
         change(person, lambda s: replace(s, weekly=False))
-        return note_page("The weekly summary is off", "You can turn it on again in ClearPath, under Phone and reminders.")
+        return note_page(
+            t("The weekly summary is off"), t("You can turn it on again in ClearPath, under Phone and reminders.")
+        )
 
     @router.get("/sw.js")
     def service_worker() -> FileResponse:

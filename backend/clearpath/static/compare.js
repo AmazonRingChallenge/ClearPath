@@ -1,15 +1,15 @@
 // A picture to drag across: the approved clear picture on one side, what's there now on the other.
-import { element, stage } from "./app.js";
+import { element, stage, t } from "./app.js";
 
 /** Like stage(), with `before`, the address of the clear picture. Without one, or if it's gone, it's just the stage. */
-export function compare({ before, now = "Now", ...picture }) {
+export function compare({ before, now = t("Now"), ...picture }) {
   const el = stage(picture);
   if (!before) return el;
   const clear = element("img", { className: "before", alt: "", src: before, draggable: false });
-  const range = element("input", { type: "range", min: 0, max: 100, ariaLabel: "How much of the clear picture to show" });
+  const range = element("input", { type: "range", min: 0, max: 100, ariaLabel: t("How much of the clear picture to show") });
   const extras = [
     clear,
-    element("span", { className: "label left" }, "Clear"),
+    element("span", { className: "label left" }, t("Clear")),
     element("span", { className: "label right" }, now),
     range,
     element("span", { className: "handle" }),

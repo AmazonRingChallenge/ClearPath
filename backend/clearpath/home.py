@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .family import current_homes
+from .i18n import t
 from .pages import NAV, PRIVATE, icon, load, render, settings_list, signed_out
 from .places import Places
 from .sessions import Session, current_session, renew, session_required
@@ -25,8 +26,6 @@ from .things import phrase
 
 def create_router(store: Store) -> APIRouter:
     router = APIRouter()
-    welcome, home, settings = load("welcome.html"), load("home.html"), load("settings.html")
-    history = load("history.html").replace("{days}", str(FINDING_DAYS))
 
     def show(request: Request, title: str, body: str, active: str, scripts: list[str], wide: bool = False) -> HTMLResponse:
         session = current_session(store, request)
@@ -41,24 +40,26 @@ def create_router(store: Store) -> APIRouter:
         if current_session(store, request) is None:
             if current_homes(store, request):
                 return RedirectResponse("/shared", status_code=303)
-            return render("A clear path through home", welcome)
+            return render(t("A clear path through home"), load("welcome.html"))
         homes = len(current_homes(store, request))
-        label = "The home you help with" if homes == 1 else f"The {homes} homes you help with"
+        label = t("The home you help with") if homes == 1 else t("The {count} homes you help with", count=homes)
         helping = f'<p><a class="button secondary" href="/shared">{icon("family")}{label}</a></p>' if homes else ""
-        response = show(request, "Home", home.replace("{helping}", helping), "home", ["home.js"], wide=True)
+        body = load("home.html").replace("{helping}", helping)
+        response = show(request, t("Home"), body, "home", ["home.js"], wide=True)
         leave_setup(response)
         return response
 
     @router.get("/history", response_class=HTMLResponse)
     def history_page(request: Request) -> HTMLResponse:
-        return show(request, "History", history, "history", ["history.js"], wide=True)
+        history = load("history.html").replace("{days}", str(FINDING_DAYS))
+        return show(request, t("History"), history, "history", ["history.js"], wide=True)
 
     @router.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request) -> HTMLResponse:
         session = current_session(store, request)
         account = html.escape(session.account.account_identifier) if session else ""
-        body = settings.replace("{links}", settings_list(request)).replace("{account}", account)
-        return show(request, "Settings", body, "settings", [])
+        body = load("settings.html").replace("{links}", settings_list(request)).replace("{account}", account)
+        return show(request, t("Settings"), body, "settings", [])
 
     @router.get("/api/history")
     def history_data(session: Annotated[Session, Depends(session_required(store))], response: Response) -> dict:

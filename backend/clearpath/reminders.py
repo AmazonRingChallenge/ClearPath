@@ -29,10 +29,11 @@ from statistics import median
 from .alerts import DAY_SECONDS, ObstructionAlerts, email_link, news, roughly, tell_family
 from .emails import Email, EmailSender, compose
 from .family import RESIDENT, pack, task_view
+from .i18n import later, speaking, t
 from .places import Places
 from .push import Notification, PushSender, Result
 from .store import RESIDENT_ID, Device, Member, NotifySettings, RouteWatch, Store, WalkingRoute
-from .things import THINGS, looks_like
+from .things import THINGS, looks_like, phrase
 from .turns import Turns, clock, is_night, local
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,15 @@ BEDTIME_WINDOW = 90  # minutes; after that it's too late to be useful
 FRESH_SECONDS = 6 * 60 * 60  # how old a picture the bedtime check may still go by
 WEEKLY_HOUR = 18
 SUNDAY = 6
+WEEKDAYS = (
+    later("Monday"),
+    later("Tuesday"),
+    later("Wednesday"),
+    later("Thursday"),
+    later("Friday"),
+    later("Saturday"),
+    later("Sunday"),
+)
 
 
 @dataclass(frozen=True)
@@ -56,7 +66,7 @@ class Person:
 
     @property
     def route(self) -> str:
-        return f"{self.member.home_name}'s walking route" if self.member else "your walking route"
+        return t("{home}'s walking route", home=self.member.home_name) if self.member else t("your walking route")
 
     @property
     def page(self) -> str:
@@ -81,15 +91,18 @@ def people(store: Store, account_id: str) -> list[Person]:
 def alert_note(person: Person, things: list, places: list[str], turn_passed: bool) -> Notification:
     longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
-        found = f"Something new has been in the same spot for {longest}."
+        found = t("Something new has been in the same spot for {time}.", time=longest)
         found += f" {looks_like(things[0].name)}" if things[0].name else ""
     else:
-        found = f"{len(things)} new things are on the route. The first has been there for {longest}."
+        found = t("{count} new things are on the route. The first has been there for {time}.", count=len(things), time=longest)
     if places:
-        found += f" Where: {'; '.join(places)}."
+        found += " " + t("Where: {place}.", place="; ".join(places))
     if turn_passed:
-        found += " Nobody has said they'll take care of it yet."
-    title = f"Possible obstruction at {person.member.home_name}'s home" if person.member else "Possible obstruction on your walking route"
+        found += " " + t("Nobody has said they'll take care of it yet.")
+    if person.member:
+        title = t("Possible obstruction at {home}'s home", home=person.member.home_name)
+    else:
+        title = t("Possible obstruction on your walking route")
     return Notification(title, found, person.page, f"alert-{person.id}")
 
 
@@ -104,36 +117,49 @@ def bedtime_note(
 
     def seen(ms: int) -> str:
         # When the camera last saw movement says when someone was up. Family doesn't need to know that.
-        return "a picture from the last few hours" if person.member else f"the newest usable picture, from {clock(ms // 1000, zone)}"
+        if person.member:
+            return t("a picture from the last few hours")
+        return t("the newest usable picture, from {time}", time=clock(ms // 1000, zone))
 
     def note(title: str, body: str) -> Notification:
         return Notification(title, body, person.page, f"bedtime-{person.id}")
 
     known = [w for _, w in watches if w]
-    flagged = [w for w in known if any(t.flagged_ms for t in w.things)]
+    flagged = [w for w in known if any(x.flagged_ms for x in w.things)]
     if flagged:
-        named = [THINGS[t.name].phrase for t in flagged[0].things if t.flagged_ms and t.name in THINGS]
-        maybe = f", maybe {named[0]}," if named else ""
-        return note(
-            "Something may still be in the way",
-            f"Before the lights go out: a possible obstruction{maybe} on {person.route}{at(flagged[0])} hasn't been cleared yet.",
-        )
+        named = [phrase(x.name) for x in flagged[0].things if x.flagged_ms and x.name in THINGS]
+        route = f"{person.route}{at(flagged[0])}"
+        if named:
+            text = t(
+                "Before the lights go out: a possible obstruction, maybe {thing}, on {route} hasn't been cleared yet.",
+                thing=named[0],
+                route=route,
+            )
+        else:
+            text = t("Before the lights go out: a possible obstruction on {route} hasn't been cleared yet.", route=route)
+        return note(t("Something may still be in the way"), text)
     recent = [w for w in known if w.checked_ms / 1000 > now - FRESH_SECONDS and w.problem != "moved"]
     for watch in recent:
-        if any(t.seen_ms == watch.checked_ms for t in watch.things):
+        if any(x.seen_ms == watch.checked_ms for x in watch.things):
             return note(
-                "Have a look before the lights go out",
-                f"There's something new on {person.route}{at(watch)} in {seen(watch.checked_ms)}. It may only be someone walking by.",
+                t("Have a look before the lights go out"),
+                t(
+                    "There's something new on {route} in {picture}. It may only be someone walking by.",
+                    route=f"{person.route}{at(watch)}",
+                    picture=seen(watch.checked_ms),
+                ),
             )
     if watches and len(recent) == len(watches):
-        oldest = min(w.checked_ms for w in recent)
-        return note(
-            "Nothing new was seen on the route",
-            f"That's {person.route} in {seen(oldest)}{'' if len(recent) == 1 else ' or later'}. ClearPath can miss things, so it's still worth a look.",
-        )
+        picture = seen(min(w.checked_ms for w in recent))
+        if len(recent) == 1:
+            text = t("That's {route} in {picture}.", route=person.route, picture=picture)
+        else:
+            text = t("That's {route} in {picture} or later.", route=person.route, picture=picture)
+        miss = t("ClearPath can miss things, so it's still worth a look.")
+        return note(t("Nothing new was seen on the route"), f"{text} {miss}")
     return note(
-        "No recent picture of the route",
-        f"ClearPath can't say how {person.route} looks tonight. Please have a look before the lights go out.",
+        t("No recent picture of the route"),
+        t("ClearPath can't say how {route} looks tonight. Please have a look before the lights go out.", route=person.route),
     )
 
 
@@ -155,46 +181,55 @@ def week(store: Store, person: Person, zone: str, now: int) -> Week:
     ]
     findings.reverse()
     members = {m.member_id: m for m in store.list_members(person.account_id)}
-    tasks = {t.finding_id: t for t in store.list_tasks(person.account_id)}
+    tasks = {x.finding_id: x for x in store.list_tasks(person.account_id)}
 
     def helper(finding) -> str:
         view = task_view(finding, tasks.get(finding.id), members)
         if view.by is None:
             return ""
+        moved = view.state == "resolved"
         if view.by == (person.member.member_id if person.member else RESIDENT):
-            name = "You"
-        elif view.by == RESIDENT:
+            return " " + (t("You said it was moved.") if moved else t("You offered to take care of it."))
+        if view.by == RESIDENT:
             name = person.member.home_name
         else:
-            name = members[view.by].name if view.by in members else "Someone"
-        return f" {name} said it was moved." if view.state == "resolved" else f" {name} offered to take care of it."
+            name = members[view.by].name if view.by in members else t("Someone")
+        return " " + (t("{name} said it was moved.", name=name) if moved else t("{name} offered to take care of it.", name=name))
 
     items, took, places = [], [], Places(store, person.account_id)
     for f in findings:
         moment = local(f.flagged_ms // 1000, zone)
         where = places.where(f.camera, f.route_id)
-        start = f"{moment:%A}, {clock(f.flagged_ms // 1000, zone)}{f' ({where})' if where else ''}: "
-        what = f"{f.name}, " if f.name in THINGS else ""
+        start = f"{t(WEEKDAYS[moment.weekday()])}, {clock(f.flagged_ms // 1000, zone)}{f' ({where})' if where else ''}: "
+        what = f"{t(f.name)}, " if f.name in THINGS else ""
         if f.ended_ms:
             took.append(f.ended_ms - f.flagged_ms)
-            items.append(f"{start}{what}clear again after {roughly(took[-1])}.{helper(f)}")
+            items.append(f"{start}{what}{t('clear again after {time}.', time=roughly(took[-1]))}{helper(f)}")
         else:
-            items.append(f"{start}{what}not cleared yet.{helper(f)}")
+            items.append(f"{start}{what}{t('not cleared yet.')}{helper(f)}")
     routes = [w for r in store.list_routes(person.account_id) if person.sees(r.camera) and (w := store.get_watch(person.account_id, r.camera, r.route_id))]
     checked = bool(findings) or any(w.checked_ms > since_ms for w in routes)
     if not checked:
-        return Week("ClearPath had no usable pictures of the route this week, so it can't say how things were.", [], False)
+        return Week(t("ClearPath had no usable pictures of the route this week, so it can't say how things were."), [], False)
     if not findings:
-        return Week("Nothing was flagged this week.", [], True)
-    count = "1 possible obstruction" if len(findings) == 1 else f"{len(findings)} possible obstructions"
-    if not took:
-        cleared = "None are clear yet." if len(findings) > 1 else "It isn't clear yet."
-    elif len(findings) == 1:
-        cleared = f"It was clear again after {roughly(took[0])}."
+        return Week(t("Nothing was flagged this week."), [], True)
+    if len(findings) == 1:
+        count = t("1 possible obstruction this week.")
     else:
-        how_many = "All were" if len(took) == len(findings) else f"{len(took)} {'was' if len(took) == 1 else 'were'}"
-        cleared = f"{how_many} cleared, usually after {roughly(int(median(took)))}."
-    return Week(f"{count} this week. {cleared}", items, True)
+        count = t("{count} possible obstructions this week.", count=len(findings))
+    if not took:
+        cleared = t("None are clear yet.") if len(findings) > 1 else t("It isn't clear yet.")
+    elif len(findings) == 1:
+        cleared = t("It was clear again after {time}.", time=roughly(took[0]))
+    else:
+        usual = roughly(int(median(took)))
+        if len(took) == len(findings):
+            cleared = t("All were cleared, usually after {time}.", time=usual)
+        elif len(took) == 1:
+            cleared = t("1 was cleared, usually after {time}.", time=usual)
+        else:
+            cleared = t("{count} were cleared, usually after {time}.", count=len(took), time=usual)
+    return Week(f"{count} {cleared}", items, True)
 
 
 # ── Links to stop the weekly email, without a sign-in ──────────────────────
@@ -212,16 +247,16 @@ def email_key(store: Store, person: Person) -> tuple[str, str] | None:
 def weekly_email(person: Person, summary: Week, address: str, key: str, base_url: str, store: Store) -> Email:
     stop = f"{base_url}/weekly/stop?a={pack(person.account_id, person.id, key)}"
     if person.member:
-        subject, link = f"The week at {person.member.home_name}'s home", f"{base_url}/shared"
+        subject, link = t("The week at {home}'s home", home=person.member.home_name), f"{base_url}/shared"
     else:
-        subject, link = "Your week on ClearPath", email_link(base_url, "/alerts/open", store.get_alerts(person.account_id))
+        subject, link = t("Your week on ClearPath"), email_link(base_url, "/alerts/open", store.get_alerts(person.account_id))
     return compose(
         address,
         subject,
         [summary.headline, *summary.items],
-        button=("Open ClearPath", link),
-        after_button=["ClearPath only checks when the camera sees movement, and it can miss things."],
-        footer=["You get this once a week.", ("Stop the weekly summary", stop)],
+        button=(t("Open ClearPath"), link),
+        after_button=[t("ClearPath only checks when the camera sees movement, and it can miss things.")],
+        footer=[t("You get this once a week."), (t("Stop the weekly summary"), stop)],
         unsubscribe_url=stop,
         site=base_url,
     )
@@ -322,16 +357,18 @@ class Reminders:
                 continue
             new = news(watch, settings.alerted.get(watch.key, 0))
             if person.member:
-                new = [t for t in new if turns.reached(person.member, watch, t)]
+                new = [x for x in new if turns.reached(person.member, watch, x)]
             if new:
                 things += new
-                alerted[watch.key] = max(t.flagged_ms for t in new)
-                where.append(places.where(watch.camera, watch.route_id))
+                alerted[watch.key] = max(x.flagged_ms for x in new)
+                where.append(watch)
         devices = self._devices(person) if things else []
         if not devices:
             return
         passed = bool(person.member) and turns.passed_on(person.member, watches)
-        note = alert_note(person, things, [w for w in where if w], passed)
+        with speaking(settings.language):
+            named = [place for w in where if (place := places.where(w.camera, w.route_id))]
+            note = alert_note(person, things, named, passed)
         claim = replace(settings, alert_sent_at=now, alerted=alerted)
         self._send(settings, claim, lambda: self._push_all(devices, note), "alert")
 
@@ -348,7 +385,8 @@ class Reminders:
         devices = self._devices(person) if theirs else []
         if not devices:
             return
-        note = bedtime_note(person, theirs, Places(self.store, person.account_id), settings.zone, now)
+        with speaking(settings.language):
+            note = bedtime_note(person, theirs, Places(self.store, person.account_id), settings.zone, now)
         self._send(settings, replace(settings, bedtime_day=today), lambda: self._push_all(devices, note), "bedtime")
 
     def _weekly(self, person: Person, now: int) -> None:
@@ -366,17 +404,21 @@ class Reminders:
         if settings.weekly_day == sunday.isoformat():
             return
         claim = replace(settings, weekly_day=sunday.isoformat())
-        summary = week(self.store, person, settings.zone, now)
+        with speaking(settings.language):
+            summary = week(self.store, person, settings.zone, now)
         contact = email_key(self.store, person) if self.emails else None
         if contact:
             if self._emailed_on(person, here.date(), settings.zone):
                 return
-            email = weekly_email(person, summary, *contact, self.base_url, self.store)
+            with speaking(settings.language):
+                email = weekly_email(person, summary, *contact, self.base_url, self.store)
             claim = replace(claim, weekly_email_at=now)
             self._send(settings, claim, lambda: self.emails.send(email), "weekly email")
         elif devices := self._devices(person):
             page = f"/shared/week{person.query}" if person.member else "/week"
-            title = f"The week at {person.member.home_name}'s home" if person.member else "Your week on ClearPath"
+            with speaking(settings.language):
+                home = person.member.home_name if person.member else ""
+                title = t("The week at {home}'s home", home=home) if home else t("Your week on ClearPath")
             note = Notification(title, summary.headline, page, f"weekly-{person.id}")
             self._send(settings, claim, lambda: self._push_all(devices, note), "weekly notification")
 

@@ -1,6 +1,6 @@
 // What an invited person sees: possible obstructions, and who is taking care of each.
 // Someone who helps in several homes starts with a list of them.
-import { $, api, button, element, icon, say, send, sentence, stage, when } from "./app.js";
+import { $, api, button, element, icon, say, send, sentence, stage, t, when } from "./app.js";
 import { showOnly } from "./sections.js";
 import { obstruction, taskTag, taskText } from "./tasks.js";
 
@@ -32,29 +32,36 @@ function findingCard(finding) {
   if (home.pictures) {
     const picture = stage({
       src: at("/api/shared/picture", { finding: finding.id }),
-      alt: "Newest picture of the walking route, with a yellow box around the possible obstruction",
+      alt: t("Newest picture of the walking route, with a yellow box around the possible obstruction"),
       box: finding.box,
-      onerror: () => picture.replaceWith(element("p", { className: "hint" }, "The picture is no longer available.")),
+      onerror: () => picture.replaceWith(element("p", { className: "hint" }, t("The picture is no longer available."))),
     });
     card.append(picture);
   }
   const actions = element("div", { className: "actions" });
-  if (task.state === "open") actions.append(button("I'll take care of it", act(finding, "handle", "Thank you. Others can see you're on it.")));
+  if (task.state === "open") actions.append(button(t("I'll take care of it"), act(finding, "handle", t("Thank you. Others can see you're on it."))));
   if (task.state !== "resolved") {
-    actions.append(button("It's been moved", act(finding, "resolve", "Thank you. ClearPath will check the next picture."), task.state === "open" ? "secondary" : ""));
+    actions.append(button(t("It's been moved"), act(finding, "resolve", t("Thank you. ClearPath will check the next picture.")), task.state === "open" ? "secondary" : ""));
   }
-  if (task.state === "handling" && task.yours) actions.append(button("I can't after all", act(finding, "release", "No problem. Others can take care of it."), "secondary"));
+  if (task.state === "handling" && task.yours) actions.append(button(t("I can't after all"), act(finding, "release", t("No problem. Others can take care of it.")), "secondary"));
+  const times = { since: when(finding.first_ms), seen: when(finding.seen_ms) };
   card.append(
     element("h2", {}, obstruction(finding)),
     ...(finding.where ? [element("h3", {}, finding.where)] : []),
-    element("p", {}, `${finding.phrase ? `It looks like ${finding.phrase}. It` : "Something"} has been in this spot since ${when(finding.first_ms)}. Last seen ${when(finding.seen_ms)}.`),
+    element(
+      "p",
+      {},
+      finding.looks_like
+        ? `${finding.looks_like} ${t("Here since {since}. Last seen {seen}.", times)}`
+        : t("Something has been in this spot since {since}. Last seen {seen}.", times),
+    ),
     element("p", { className: "note" }, taskText(task)),
     ...(actions.childElementCount ? [actions] : []),
   );
   return card;
 }
 
-const FREQUENCIES = { 1: "At most one email a day", 7: "At most one email a week" };
+const FREQUENCIES = { 1: t("At most one email a day"), 7: t("At most one email a week") };
 
 /** Off until this person turns it on, and until they confirm the address from an email. */
 function alertCard({ email, every_days, confirmed }) {
@@ -63,14 +70,14 @@ function alertCard({ email, every_days, confirmed }) {
     try {
       const { alerts } = await send("PUT", at("/api/shared/alerts"), body());
       await refresh();
-      say(alerts.every_days && alerts.confirmed ? "Email alerts are on." : done, "");
+      say(alerts.every_days && alerts.confirmed ? t("Email alerts are on.") : done, "");
     } catch (error) {
       say(error.message);
     }
   };
-  const off = (label) => button(label, save(() => ({ every_days: 0 }), "Email alerts are off."), "secondary");
+  const off = (label) => button(label, save(() => ({ every_days: 0 }), t("Email alerts are off.")), "secondary");
   if (every_days && confirmed) {
-    return [element("p", {}, `Alerts go to ${email}. ${FREQUENCIES[every_days]}.`), element("div", { className: "actions" }, off("Turn off"))];
+    return [element("p", {}, `${t("Alerts go to {email}.", { email })} ${FREQUENCIES[every_days]}.`), element("div", { className: "actions" }, off(t("Turn off")))];
   }
   const address = element("input", { type: "email", value: email || homes.find((h) => h.alerts?.confirmed)?.alerts.email || "", required: true, maxLength: 254, autocomplete: "email" });
   const waiting = Boolean(every_days);
@@ -80,15 +87,15 @@ function alertCard({ email, every_days, confirmed }) {
   const form = element(
     "form",
     {},
-    element("p", {}, waiting ? `Check your inbox: we sent an email to ${email}. Press Confirm in it to turn alerts on.` : "Get an email when something may be in the way. It never contains a picture."),
-    element("label", { className: "field" }, "Your email address", address),
-    element("fieldset", {}, element("legend", {}, "How often"), ...choices),
-    element("div", { className: "actions" }, element("button", {}, waiting ? "Send it again" : "Turn on"), ...(waiting ? [off("Never mind")] : [])),
+    element("p", {}, waiting ? t("Check your inbox: we sent an email to {email}. Press Confirm in it to turn alerts on.", { email }) : t("Get an email when something may be in the way. It never contains a picture.")),
+    element("label", { className: "field" }, t("Your email address"), address),
+    element("fieldset", {}, element("legend", {}, t("How often")), ...choices),
+    element("div", { className: "actions" }, element("button", {}, waiting ? t("Send it again") : t("Turn on")), ...(waiting ? [off(t("Never mind"))] : [])),
   );
   form.onsubmit = (event) => {
     event.preventDefault();
     const every = Number(new FormData(form).get("days"));
-    save(() => ({ every_days: every, email: address.value }), "Almost done. Check your inbox and press Confirm.")();
+    save(() => ({ every_days: every, email: address.value }), t("Almost done. Check your inbox and press Confirm."))();
   };
   return [form];
 }
@@ -99,9 +106,11 @@ const needsLook = ({ findings }) => findings.filter((f) => f.task.state === "ope
 function summary(one) {
   const open = needsLook(one);
   const others = one.findings.length - open;
-  if (open) return `${open === 1 ? "1 spot needs" : `${open} spots need`} a look${others ? `, ${others} being taken care of` : ""}`;
-  if (others) return `${others === 1 ? "1 spot is" : `${others} spots are`} being taken care of`;
-  return "Nothing flagged right now";
+  const parts = [];
+  if (open) parts.push(open === 1 ? t("1 spot needs a look") : t("{count} spots need a look", { count: open }));
+  if (others) parts.push(others === 1 ? t("1 spot is being taken care of") : t("{count} spots are being taken care of", { count: others }));
+  if (parts.length) return parts.join(", ");
+  return t("Nothing flagged right now");
 }
 
 function homeRow(one) {
@@ -124,8 +133,10 @@ function showHomes() {
   history.replaceState(null, "", "/shared");
   const waiting = homes.filter(needsLook).length;
   $("homes-title").textContent = waiting
-    ? `${waiting} of ${homes.length} homes ${waiting === 1 ? "needs" : "need"} a look`
-    : "Nothing needs a look right now";
+    ? waiting === 1
+      ? t("1 of {all} homes needs a look", { all: homes.length })
+      : t("{count} of {all} homes need a look", { count: waiting, all: homes.length })
+    : t("Nothing needs a look right now");
   $("homes-list").replaceChildren(...homes.map(homeRow));
   showOnly("homes");
 }
@@ -148,10 +159,10 @@ function showOne() {
   const several = homes.length > 1;
   history.replaceState(null, "", several ? `#${home.id}` : "/shared");
   $("all-homes").hidden = !several;
-  $("title").textContent = several ? `${home.home_name}'s home` : `Hello ${home.name}`;
+  $("title").textContent = several ? t("{home}'s home", { home: home.home_name }) : t("Hello {name}", home);
   $("whose").textContent = home.findings.length
-    ? `Something may be in the way in ${home.home_name}'s home.`
-    : `You're helping keep the walking routes in ${home.home_name}'s home clear.`;
+    ? t("Something may be in the way in {home}'s home.", { home: home.home_name })
+    : t("You're helping keep the walking routes in {home}'s home clear.", { home: home.home_name });
   $("findings").replaceChildren(...home.findings.map(findingCard));
   $("nothing").hidden = home.findings.length > 0;
   $("cleared-part").hidden = !home.cleared.length;
@@ -160,16 +171,16 @@ function showOne() {
         "li",
         { className: "row" },
         icon("check"),
-        element("span", {}, element("strong", {}, sentence(when(c.ended_ms))), `${c.where ? `${c.where}. ` : ""}Something had been there since ${when(c.first_ms)}.`),
+        element("span", {}, element("strong", {}, sentence(when(c.ended_ms))), `${c.where ? `${c.where}. ` : ""}${t("Something had been there since {when}.", { when: when(c.first_ms) })}`),
       )),
   );
   $("alerts-part").hidden = !home.alerts;
   if (home.alerts) $("alerts").replaceChildren(...alertCard(home.alerts));
   $("phone-link").href = at("/shared/notifications");
   $("sign-out-text").textContent = several
-    ? "This signs you out of every home you help with. To sign in again you'll need a code from another device where you're signed in, or a new link for each home."
-    : "To sign in again you'll need a code from another device where you're signed in, or a new link.";
-  $("leave-text").textContent = `You'll no longer see anything of ${home.home_name}'s home, and your name and email address are deleted. Only ${home.home_name} can invite you again.`;
+    ? t("This signs you out of every home you help with. To sign in again you'll need a code from another device where you're signed in, or a new link for each home.")
+    : t("To sign in again you'll need a code from another device where you're signed in, or a new link.");
+  $("leave-text").textContent = t("You'll no longer see anything of {home}'s home, and your name and email address are deleted. Only {home} can invite you again.", { home: home.home_name });
   showOnly("home");
 }
 

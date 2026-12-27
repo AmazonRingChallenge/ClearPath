@@ -22,6 +22,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from . import family
+from .i18n import same_language_here, t
 from .pages import NAV, load, render, signed_out
 from .sessions import current_session, sign_in
 from .store import RESIDENT_ID, Store
@@ -55,18 +56,24 @@ def create_router(store: Store) -> APIRouter:
     def body(request: Request, action: str, code: str = "") -> str:
         if not code:
             return (
-                "<h1>Use ClearPath on another device</h1>"
-                '<section class="card"><p>Get a code here, then type it in ClearPath on your other phone, tablet or '
-                "computer. You'll need this if ClearPath on your Home Screen asks you to sign in.</p>"
-                f'<form method="post" action="{action}"><div class="actions"><button>Show me a code</button></div></form></section>'
+                f"<h1>{t('Use ClearPath on another device')}</h1>"
+                '<section class="card"><p>'
+                + t(
+                    "Get a code here, then type it in ClearPath on your other phone, tablet or computer. "
+                    "You'll need this if ClearPath on your Home Screen asks you to sign in."
+                )
+                + f'</p><form method="post" action="{action}"><div class="actions"><button>{t("Show me a code")}</button></div></form></section>'
             )
         address = html.escape(f"{request.url.hostname}/code")
         return (
-            f'<h1>Your code</h1><section class="card"><p class="code">{code}</p>'
-            "<p>On the other device, open ClearPath and choose <strong>Type a code</strong>. "
-            f"You can also go to {address}. The code works once, for 10 minutes.</p>"
-            '<p class="note attention">Whoever has this code can see what you see. Don\'t send it to anyone.</p>'
-            f'<form method="post" action="{action}"><div class="actions"><button class="secondary">Make a new code</button></div></form></section>'
+            f'<h1>{t("Your code")}</h1><section class="card"><p class="code">{code}</p><p>'
+            + t(
+                "On the other device, open ClearPath and choose <strong>Type a code</strong>. "
+                "You can also go to {address}. The code works once, for 10 minutes.",
+                address=address,
+            )
+            + f'</p><p class="note attention">{t("Whoever has this code can see what you see. Don't send it to anyone.")}</p>'
+            f'<form method="post" action="{action}"><div class="actions"><button class="secondary">{t("Make a new code")}</button></div></form></section>'
         )
 
     @router.get("/device-code", response_class=HTMLResponse)
@@ -76,22 +83,22 @@ def create_router(store: Store) -> APIRouter:
         if session is None:
             return signed_out()
         code = new_code([(session.account.account_id, RESIDENT_ID)]) if request.method == "POST" else ""
-        return render("Another device", body(request, "/device-code", code), active="settings", nav=NAV)
+        return render(t("Another device"), body(request, "/device-code", code), active="settings", nav=NAV)
 
     @router.get("/shared/device-code", response_class=HTMLResponse)
     @router.post("/shared/device-code", response_class=HTMLResponse)
     def family_code(request: Request) -> HTMLResponse:
         homes = family.current_homes(store, request)
         if not homes:
-            return render("Signed out", load("family-signed-out.html"), status=401)
+            return render(t("Signed out"), load("family-signed-out.html"), status=401)
         # One code for all the homes they help in.
         people = [(h.member.account_id, h.member.member_id) for h in homes]
         code = new_code(people) if request.method == "POST" else ""
-        return render("Another device", body(request, "/shared/device-code", code))
+        return render(t("Another device"), body(request, "/shared/device-code", code))
 
     def ask(problem: str = "", status: int = 200) -> HTMLResponse:
         note = f'<p class="note bad" role="alert">{problem}</p>' if problem else ""
-        return render("Sign in with a code", note + load("code.html"), status=status)
+        return render(t("Sign in with a code"), note + load("code.html"), status=status)
 
     @router.get("/code", response_class=HTMLResponse)
     def code_page() -> HTMLResponse:
@@ -101,7 +108,7 @@ def create_router(store: Store) -> APIRouter:
     def use_code(request: Request, code: str = Form(default="", max_length=100)) -> Response:
         # Otherwise another website could sign someone in to an account that isn't theirs.
         if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
-            return ask("Please type the code here.", 403)
+            return ask(t("Please type the code here."), 403)
         found = [(a, p) for a, p in store.use_sign_in_code(_hash(tidy(code))) if store.get_linked(a)]
         if found and found[0][1] == RESIDENT_ID:
             response = RedirectResponse("/", status_code=303)
@@ -111,9 +118,10 @@ def create_router(store: Store) -> APIRouter:
             try:
                 family.sign_in(store, request, response, members)
             except family.HomesFull:
-                return ask("This browser can't show any more homes. Leave one first.", 409)
+                return ask(t("This browser can't show any more homes. Leave one first."), 409)
         else:
-            return ask("That code isn't right, or it's more than 10 minutes old. Please get a new one.", 422)
+            return ask(t("That code isn't right, or it's more than 10 minutes old. Please get a new one."), 422)
+        same_language_here(store, request, response, *found[0])
         log.info("signed in with a device code", extra={"accounts": [a for a, _ in found]})
         return response
 

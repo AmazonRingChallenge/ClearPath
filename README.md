@@ -12,6 +12,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 | `backend/tests/` | pytest suite (Ring is mocked; DynamoDB is mocked with moto) |
 | `infra/` | AWS CDK (Python): HTTP API, Lambdas, DynamoDB, SQS, Secrets Manager, daily refresh |
 | `scripts/ring_images.py` | Lists devices and saves the latest image from each camera |
+| `scripts/words.py` | Lists texts a language is missing, or starts a new language |
 | `scripts/build_lambda.sh` | Builds the Lambda bundle into `backend/dist` (no Docker) |
 
 ## Architecture
@@ -70,7 +71,7 @@ There is no password. Finishing account linking proves which Ring account the re
 | `/history` | What was flagged each day, when, and when it cleared, with a calendar to pick a day from |
 | `/learned` | What ClearPath learned from "This was wrong", and how to undo it |
 | `/settings` | Links to the other settings pages, the account, signing out |
-| `/display` | Text size, light or dark, simple view. No sign-in needed |
+| `/display` | Language, text size, light or dark, simple view. No sign-in needed |
 | `/install` | How to add ClearPath to a phone's home screen. No sign-in needed |
 
 They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The logo is `logo.svg` (house and name), `mark.svg` (house only, for the browser tab), `touch-icon.png` (phone home screen) and `logo-email.png` (emails, a slightly darker orange for their light background). The font (Figtree, SIL Open Font License) is served from here, so no page contacts another site. `effects.js` adds the light under the cursor and the bubbles on a press; pages work without it, and it stays still for people who ask their device for less motion.
@@ -84,6 +85,24 @@ They share one look. `pages.py` has the page shell, the navigation and the list 
 **Days clear** counts calendar days since the last finding ended, or since the first route was saved (`first_saved_at`). A finding the resident dismissed doesn't count. It shows only while the newest check is clear. A green dot in the calendar means nothing was flagged that day, not that a picture was checked.
 
 **Before and after** (`compare.js`) shows the approved clear picture next to the newest one. Family members don't get it, because they aren't given the approved pictures.
+
+### Languages
+
+ClearPath speaks English and Spanish: pages, emails and notifications (`i18n.py`). The English text in the code is also the key, so there are no separate names to look up:
+
+- Python and JavaScript: `t("Hello, {name}", name=name)`. For text at the top of a Python module, mark it with `later("…")` and call `t()` when showing it.
+- Templates: `[[Hello]]`.
+- The other languages are in `static/words-<language>.json`. `words` maps English to the translation. `fixes` holds small corrections made after the blanks are filled in, such as "a las 1:" to "a la 1:".
+
+A text with no translation shows in English. `tests/test_languages.py` fails when one is missing or its `{blanks}` differ.
+
+**Which language**: the one the person picked (a cookie, set from the link at the bottom of each page or on `/display`), else the one their phone or browser asks for, else English. Emails and notifications are written later, with no browser to ask, so each person's language is also stored with their notification settings: on their first visit, and again whenever they pick one. Code that writes to someone wraps it in `with speaking(language)`.
+
+**Stored values stay in English**: object names and made-up route names are translated only when shown. Names people typed are never translated.
+
+**After changing or adding a text**, run `python scripts/words.py` to see what needs translating.
+
+**To add a language**, for example French: add `"fr": "Français"` to `LANGUAGES` in `i18n.py`, run `python scripts/words.py fr` to create the file, fill it in, and have a native speaker read it. This works for languages written left to right with one singular and one plural form. Others need changes in `i18n.py` first.
 
 ### Family access
 

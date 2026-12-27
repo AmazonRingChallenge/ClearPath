@@ -25,6 +25,7 @@ from array import array
 from dataclasses import dataclass
 from itertools import groupby
 
+from .i18n import t
 from .store import FINDING_DAYS, Finding, Lesson, RouteWatch, WatchedThing
 from .things import THINGS
 
@@ -134,14 +135,20 @@ def habits(findings: list[Finding], lessons: list[Lesson], now_ms: int) -> list[
         # After "not now", only what turned up since then counts.
         times = _occasions([f for f in those if f.flagged_ms > put_away.get(id, 0)])
         if times >= times_needed:
-            found.append((times, Habit(id, title, text.format(times=times))))
+            found.append((times, Habit(id, title, text.replace("{times}", str(times)))))
 
     for name, group in groupby(real, key=lambda f: f.name):
         if name in THINGS and THINGS[name].tip:
             thing = THINGS[name]
-            phrase = thing.phrase[0].upper() + thing.phrase[1:]
-            text = f"{phrase} {'have' if thing.plural else 'has'} been on your walking route {{times}} times in the last {FINDING_DAYS} days. {thing.tip}"
-            add(name, NAMED_TIMES, list(group), f"{name[0].upper()}{name[1:]}, again", text)
+            phrase = t(thing.phrase)
+            words = {"thing": phrase, "Thing": phrase[0].upper() + phrase[1:], "days": FINDING_DAYS}
+            if thing.plural:
+                text = t("{Thing} have been on your walking route {times} times in the last {days} days.", **words)
+            else:
+                text = t("{Thing} has been on your walking route {times} times in the last {days} days.", **words)
+            called = t(name)
+            title = t("{Name}, again", name=called, Name=called[0].upper() + called[1:])
+            add(name, NAMED_TIMES, list(group), title, f"{text} {t(thing.tip)}")
 
     unnamed = [f for f in real if not f.name]
     while unnamed:
@@ -150,13 +157,20 @@ def habits(findings: list[Finding], lessons: list[Lesson], now_ms: int) -> list[
         unnamed = [f for f in unnamed if f not in here]
         # To a tenth of the picture, so the same spot keeps its id as older findings drop out.
         middle = [round((first.box[i] + first.box[i + 2]) * 5) for i in (0, 1)]
-        text = f"Something has been in the same spot on your walking route {{times}} times in the last {FINDING_DAYS} days. Would a shelf, a hook or a basket close by help?"
-        add(f"{first.camera} {middle}", UNNAMED_TIMES, here, "The same spot, again", text)
+        text = t(
+            "Something has been in the same spot on your walking route {times} times in the last {days} days. "
+            "Would a shelf, a hook or a basket close by help?",
+            days=FINDING_DAYS,
+        )
+        add(f"{first.camera} {middle}", UNNAMED_TIMES, here, t("The same spot, again"), text)
 
     light = [x for x in lessons if x.kind == "nothing" and x.at_ms > now_ms - FINDING_DAYS * DAY_MS]
     if len([x for x in light if x.at_ms > put_away.get("habit-light", 0)]) >= NAMED_TIMES:
-        text = "You've told ClearPath a few times that nothing was there. Often that's light on the floor. A clear picture taken in that light helps the most."
-        found.append((0, Habit("habit-light", "Light may be fooling ClearPath", text, ("/routes", "Add a clear picture"))))
+        text = t(
+            "You've told ClearPath a few times that nothing was there. Often that's light on the floor. "
+            "A clear picture taken in that light helps the most."
+        )
+        found.append((0, Habit("habit-light", t("Light may be fooling ClearPath"), text, ("/routes", t("Add a clear picture")))))
 
     found.sort(key=lambda pair: -pair[0])
     return [habit for _, habit in found[:MAX_HABITS]]

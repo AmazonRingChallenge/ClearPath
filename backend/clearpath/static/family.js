@@ -1,11 +1,11 @@
 // The resident's page for family access: invite people, choose what they see, remove them.
-import { $, api, button, element, say, send, tag } from "./app.js";
+import { $, api, button, element, listed, locale, say, send, t, tag } from "./app.js";
 import { showOnly } from "./sections.js";
 
 let family = null; // what /api/family returned
 
 const memberPath = (member) => `/api/family/${member.id}`;
-const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(undefined, { month: "long", day: "numeric" });
+const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(locale, { month: "long", day: "numeric" });
 const cameraLabel = (id) => family.cameras.find((c) => c.id === id).name;
 
 async function load() {
@@ -22,8 +22,8 @@ function accessFields(member) {
   });
   const single = family.cameras.length === 1;
   const choices = [
-    [true, "With pictures", "They see the newest picture of each possible obstruction. Anyone in view at that moment is in the picture too."],
-    [false, "Without pictures", "They only see that something may be in the way, what it looks like (\"a laundry basket\"), and since when."],
+    [true, t("With pictures"), t("They see the newest picture of each possible obstruction. Anyone in view at that moment is in the picture too.")],
+    [false, t("Without pictures"), t("They only see that something may be in the way, what it looks like (\"a laundry basket\"), and since when.")],
   ].map(([value, title, hint]) => {
     const input = element("input", { type: "radio", name: "pictures", required: true, checked: member ? member.pictures === value : false });
     const text = element("span", {}, element("strong", {}, title), element("span", { className: "hint" }, hint));
@@ -35,12 +35,12 @@ function accessFields(member) {
       element(
         "fieldset",
         {},
-        element("legend", {}, "Which cameras?"),
+        element("legend", {}, t("Which cameras?")),
         ...cameras.map(({ id, input }) => element("label", { className: "choice" }, input, element("span", {}, cameraLabel(id)))),
       ),
     );
   }
-  parts.push(element("fieldset", {}, element("legend", {}, "What can they see?"), ...choices.map((c) => c.label)));
+  parts.push(element("fieldset", {}, element("legend", {}, t("What can they see?")), ...choices.map((c) => c.label)));
   const read = () => ({
     cameras: single ? [family.cameras[0].id] : cameras.filter((c) => c.input.checked).map((c) => c.id),
     pictures: choices.find((c) => c.input.checked)?.value,
@@ -51,32 +51,37 @@ function accessFields(member) {
 // ── The list ─────────────────────────────────────────────────────────────
 
 function statusOf(member) {
-  if (member.joined_at) return `Joined ${day(member.joined_at)}`;
-  if (member.invite_expires) return `Invited. The link works until ${day(member.invite_expires)}.`;
-  return "The invitation has run out. Make a new link.";
+  if (member.joined_at) return t("Joined {date}", { date: day(member.joined_at) });
+  if (member.invite_expires) return t("Invited. The link works until {date}.", { date: day(member.invite_expires) });
+  return t("The invitation has run out. Make a new link.");
 }
 
 function seesOf(member) {
   const cameras = member.cameras.filter((id) => family.cameras.some((c) => c.id === id));
-  if (!cameras.length) return "Sees nothing right now. Press Change to share a camera.";
-  const where = family.cameras.length > 1 ? ` on ${cameras.map(cameraLabel).join(" and ")}` : "";
-  return `Sees possible obstructions${where}, ${member.pictures ? "with" : "without"} pictures.`;
+  if (!cameras.length) return t("Sees nothing right now. Press Change to share a camera.");
+  if (family.cameras.length > 1) {
+    const where = { cameras: listed(cameras.map(cameraLabel)) };
+    return member.pictures
+      ? t("Sees possible obstructions on {cameras}, with pictures.", where)
+      : t("Sees possible obstructions on {cameras}, without pictures.", where);
+  }
+  return member.pictures ? t("Sees possible obstructions, with pictures.") : t("Sees possible obstructions, without pictures.");
 }
 
 function memberCard(member) {
   const card = element("section", { className: "card" });
   const normal = () =>
     card.replaceChildren(
-      member.joined_at ? tag("Has access", "check") : tag("Not joined yet", "history", "attention"),
+      member.joined_at ? tag(t("Has access"), "check") : tag(t("Not joined yet"), "history", "attention"),
       element("h2", { className: "name" }, member.name),
       element("p", {}, seesOf(member)),
       element("p", { className: "hint" }, statusOf(member)),
       element(
         "div",
         { className: "actions" },
-        button("Change", change, "secondary"),
-        button(member.joined_at ? "Link for another device" : "New link", newLink, "secondary"),
-        button("Remove", askRemove, "link"),
+        button(t("Change"), change, "secondary"),
+        button(member.joined_at ? t("Link for another device") : t("New link"), newLink, "secondary"),
+        button(t("Remove"), askRemove, "link"),
       ),
     );
 
@@ -100,16 +105,16 @@ function memberCard(member) {
     const form = element(
       "form",
       {},
-      element("h2", {}, `Change for ${member.name}`),
+      element("h2", {}, t("Change for {name}", member)),
       ...parts,
-      element("div", { className: "actions" }, element("button", {}, "Save"), button("Cancel", normal, "secondary")),
+      element("div", { className: "actions" }, element("button", {}, t("Save")), button(t("Cancel"), normal, "secondary")),
     );
     form.onsubmit = (event) => {
       event.preventDefault();
       attempt(async () => {
         member = (await send("PATCH", memberPath(member), read())).member;
         normal();
-        say(`Saved. This is what ${member.name} can see from now on.`, "");
+        say(t("Saved. This is what {name} can see from now on.", member), "");
       });
     };
     card.replaceChildren(form);
@@ -117,16 +122,16 @@ function memberCard(member) {
   }
 
   function askRemove() {
-    const yes = button(`Remove ${member.name}`, () =>
+    const yes = button(t("Remove {name}", member), () =>
       attempt(async () => {
         await api(memberPath(member), { method: "DELETE" });
         await showList();
-        say(`${member.name} no longer has access.`, "");
+        say(t("{name} no longer has access.", member), "");
       }), "danger");
     card.replaceChildren(
-      element("h2", {}, `Remove ${member.name}?`),
-      element("p", {}, "They're signed out straight away and can't see anything of your home. You can invite them again later."),
-      element("div", { className: "actions" }, yes, button("Keep", normal, "secondary")),
+      element("h2", {}, t("Remove {name}?", member)),
+      element("p", {}, t("They're signed out straight away and can't see anything of your home. You can invite them again later.")),
+      element("div", { className: "actions" }, yes, button(t("Keep"), normal, "secondary")),
     );
     yes.focus();
   }
@@ -176,24 +181,27 @@ function showInvite() {
 
 function showLink({ member, token, emailed }) {
   const link = `${location.origin}/join#${token}`;
-  $("link-title").textContent = emailed ? `Invitation sent to ${member.name}` : `Send this link to ${member.name}`;
+  $("link-title").textContent = emailed ? t("Invitation sent to {name}", member) : t("Send this link to {name}", member);
   $("link-text").textContent = emailed
-    ? `We emailed it to ${member.email}. You can also send the link yourself:`
-    : "Send it in a message or an email. It opens what you chose to share.";
-  $("link-warning").textContent = `Whoever opens the link first gets in, so send it only to ${member.name}. It works once, until ${day(member.invite_expires)}.`;
+    ? t("We emailed it to {email}. You can also send the link yourself:", member)
+    : t("Send it in a message or an email. It opens what you chose to share.");
+  $("link-warning").textContent = t("Whoever opens the link first gets in, so send it only to {name}. It works once, until {date}.", {
+    name: member.name,
+    date: day(member.invite_expires),
+  });
   $("link").value = link;
   $("copy").onclick = async () => {
     try {
       await navigator.clipboard.writeText(link);
-      say("Link copied.", "");
+      say(t("Link copied."), "");
     } catch {
       $("link").select();
-      say("Press and hold the link to copy it.");
+      say(t("Press and hold the link to copy it."));
     }
   };
   $("share").hidden = !navigator.share;
-  $("share").onclick = () =>
-    navigator.share({ title: "ClearPath", text: `${family.home_name || "I"} invited you to ClearPath`, url: link }).catch(() => {});
+  const text = family.home_name ? t("{home} invited you to ClearPath", { home: family.home_name }) : t("You're invited to ClearPath");
+  $("share").onclick = () => navigator.share({ title: "ClearPath", text, url: link }).catch(() => {});
   showOnly("sent");
 }
 

@@ -1,6 +1,6 @@
 // Turning notifications on for this device, and choosing what to hear about.
 // The resident and the people they invited share this page; only the addresses differ.
-import { $, api, button, element, say, send } from "./app.js";
+import { $, api, button, element, locale, say, send, t } from "./app.js";
 import { showOnly } from "./sections.js";
 
 const family = location.pathname.startsWith("/shared/");
@@ -55,7 +55,7 @@ async function turnOn() {
     try {
       subscription = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     } catch {
-      throw new Error("This browser couldn't turn notifications on. Check your internet connection, or try another browser.");
+      throw new Error(t("This browser couldn't turn notifications on. Check your internet connection, or try another browser."));
     }
   }
   return register();
@@ -68,37 +68,37 @@ async function turnOff() {
 
 async function deviceCard() {
   const text = (words) => element("p", {}, words);
-  if (!state.key) return [text("Notifications aren't set up for ClearPath yet.")];
+  if (!state.key) return [text(t("Notifications aren't set up for ClearPath yet."))];
   if (apple && !installed) {
     return [
-      text("On an iPhone or iPad, notifications only work when ClearPath is on your Home Screen."),
-      element("div", { className: "actions" }, element("a", { className: "button", href: "/install" }, "Add it to your Home Screen")),
-      element("p", { className: "hint" }, "Then open ClearPath from there and come back to this page. If it asks you to sign in, get a code with \"Use another device\" below."),
+      text(t("On an iPhone or iPad, notifications only work when ClearPath is on your Home Screen.")),
+      element("div", { className: "actions" }, element("a", { className: "button", href: "/install" }, t("Add it to your Home Screen"))),
+      element("p", { className: "hint" }, t("Then open ClearPath from there and come back to this page. If it asks you to sign in, get a code with \"Use another device\" below.")),
     ];
   }
-  if (!supported) return [text("This browser can't show notifications. Try Chrome, Edge, Firefox or Safari.")];
+  if (!supported) return [text(t("This browser can't show notifications. Try Chrome, Edge, Firefox or Safari."))];
   if (Notification.permission === "denied") {
-    return [text("Notifications from ClearPath are blocked on this device. Allow them in your phone's or browser's settings, then open this page again.")];
+    return [text(t("Notifications from ClearPath are blocked on this device. Allow them in your phone's or browser's settings, then open this page again."))];
   }
   const on = subscription && Notification.permission === "granted" && state.devices.includes(await idOf(subscription.endpoint));
   if (!on) {
     return [
-      text("Get a notification here, even when ClearPath isn't open. It never contains a picture."),
-      element("div", { className: "actions" }, button("Turn on notifications", () => save(turnOn))),
+      text(t("Get a notification here, even when ClearPath isn't open. It never contains a picture.")),
+      element("div", { className: "actions" }, button(t("Turn on notifications"), () => save(turnOn))),
     ];
   }
   return [
-    text("Notifications are on for this device."),
+    text(t("Notifications are on for this device.")),
     element(
       "div",
       { className: "actions" },
-      button("Send a test", () => save(() => send("POST", `${API}/test${home}`, { endpoint: subscription.endpoint }), "Sent. It should arrive in a few seconds.")),
-      button("Turn off", () => save(turnOff, "Notifications are off for this device."), "secondary"),
+      button(t("Send a test"), () => save(() => send("POST", `${API}/test${home}`, { endpoint: subscription.endpoint }), t("Sent. It should arrive in a few seconds."))),
+      button(t("Turn off"), () => save(turnOff, t("Notifications are off for this device.")), "secondary"),
     ),
   ];
 }
 
-const clock = (minutes) => new Date(2000, 0, 1, 0, minutes).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const clock = (minutes) => new Date(2000, 0, 1, 0, minutes).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
 
 function showChoices() {
   const reachable = state.devices.length > 0;
@@ -109,10 +109,10 @@ function showChoices() {
   $("weekly").disabled = !reachable && !state.email && !state.weekly;
   $("bedtime-at").replaceChildren(...state.bedtimes.map((m) => element("option", { value: m, selected: m === state.bedtime_at }, clock(m))));
   $("time-field").hidden = !state.bedtime;
-  let how = "Turn on notifications first, or confirm your email address for alerts.";
-  if (state.email) how = `Sunday evening, by email to ${state.email}.`;
-  else if (reachable) how = "Sunday evening, as a notification.";
-  $("weekly-hint").textContent = `What was flagged, how quickly it was cleared, and who helped. ${how}`;
+  let how = t("Turn on notifications first, or confirm your email address for alerts.");
+  if (state.email) how = t("Sunday evening, by email to {email}.", state);
+  else if (reachable) how = t("Sunday evening, as a notification.");
+  $("weekly-hint").textContent = `${t("What was flagged, how quickly it was cleared, and who helped.")} ${how}`;
 }
 
 const choose = () =>
@@ -125,17 +125,17 @@ const choose = () =>
         weekly: $("weekly").checked,
         zone,
       }),
-    "Saved.",
+    t("Saved."),
   );
 
-const TURNS = { 0: "Everyone at once", 2: "One at a time, 2 hours apart", 4: "One at a time, 4 hours apart", 8: "One at a time, 8 hours apart" };
+const TURNS = { 0: t("Everyone at once"), 2: t("One at a time, 2 hours apart"), 4: t("One at a time, 4 hours apart"), 8: t("One at a time, 8 hours apart") };
 
 function showTurns() {
   const { turns } = state;
   $("turns-part").hidden = !turns || turns.people.length < 2;
   if ($("turns-part").hidden) return;
   const ids = turns.people.map((p) => p.id);
-  const put = (hours, order) => save(() => send("PUT", `${API}/turns`, { hours, order, zone }), "Saved.");
+  const put = (hours, order) => save(() => send("PUT", `${API}/turns`, { hours, order, zone }), t("Saved."));
   $("turn-hours").replaceChildren(
     ...Object.entries(TURNS).map(([hours, label]) =>
       element(
@@ -149,10 +149,10 @@ function showTurns() {
   $("order-part").hidden = !turns.hours;
   $("order").replaceChildren(
     ...turns.people.map((person, i) => {
-      const row = element("li", { className: "row" }, element("span", {}, element("strong", {}, person.name), person.hears ? "Alerts are on" : "Hasn't turned on alerts, so is skipped"));
+      const row = element("li", { className: "row" }, element("span", {}, element("strong", {}, person.name), person.hears ? t("Alerts are on") : t("Hasn't turned on alerts, so is skipped")));
       if (i) {
-        const up = button("Move up", () => put(turns.hours, [...ids.slice(0, i - 1), person.id, ids[i - 1], ...ids.slice(i + 1)]), "secondary");
-        up.setAttribute("aria-label", `Move ${person.name} up`);
+        const up = button(t("Move up"), () => put(turns.hours, [...ids.slice(0, i - 1), person.id, ids[i - 1], ...ids.slice(i + 1)]), "secondary");
+        up.setAttribute("aria-label", t("Move {name} up", person));
         row.append(up);
       }
       return row;

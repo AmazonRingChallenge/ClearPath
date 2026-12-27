@@ -9,16 +9,29 @@ checked with family.clean_name, so they are safe to put in emails (as text, neve
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
+from .i18n import later, t
 from .store import Store, WalkingRoute
 
-DEFAULT_ROUTE = "Walking route"
+DEFAULT_ROUTE = later("Walking route")
+_NUMBERED = {"Camera": later("Camera {number}"), "Route": later("Route {number}")}
+
+
+def shown(name: str) -> str:
+    """The names we make up are stored in English, so everyone in the family sees them in their own
+    language. Names that the resident typed stay as they are."""
+    if name == DEFAULT_ROUTE:
+        return t(DEFAULT_ROUTE)
+    numbered = re.fullmatch(r"(Camera|Route) (\d+)", name)
+    return t(_NUMBERED[numbered[1]], number=numbered[2]) if numbered else name
 
 
 def _unused(word: str, taken: set[str], start: int = 1) -> str:
     n = start
-    while f"{word} {n}" in taken:
+    taken = taken | {shown(name) for name in taken}
+    while {f"{word} {n}", shown(f"{word} {n}")} & taken:
         n += 1
     return f"{word} {n}"
 
@@ -40,14 +53,17 @@ class Places:
         return [r for r in self.routes if r.camera == camera]
 
     def camera(self, camera: str) -> str:
-        return self._names.get(camera, "Another camera")
+        return shown(self.stored_camera(camera)) if camera in self._names else t("Another camera")
+
+    def stored_camera(self, camera: str) -> str:
+        return self._names[camera]
 
     def route(self, camera: str, route_id: str) -> str | None:
         """None if the route was removed."""
-        return next((r.name or DEFAULT_ROUTE for r in self.on(camera) if r.route_id == route_id), None)
+        return next((shown(r.name or DEFAULT_ROUTE) for r in self.on(camera) if r.route_id == route_id), None)
 
     def new_route(self, camera: str) -> str:
-        """What to call the next route on a camera, if the resident doesn't say."""
+        """What to call the next route on a camera, if the resident doesn't say. For storing, not showing."""
         taken = {r.name or DEFAULT_ROUTE for r in self.on(camera)}
         return _unused("Route", taken, start=2) if taken else DEFAULT_ROUTE
 

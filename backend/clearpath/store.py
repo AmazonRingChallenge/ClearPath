@@ -279,6 +279,7 @@ class NotifySettings:
     bedtime_day: str = ""  # the last date it went out, where they are
     weekly_day: str = ""
     weekly_email_at: int = 0  # epoch seconds
+    language: str = ""  # for messages to them, such as "es". Empty until they open a page (i18n.py)
     tests_at: list[int] = field(default_factory=list)
     # Only on the resident's: whether family is told one after another instead of all at once.
     turn_hours: int = 0  # 0 is all at once

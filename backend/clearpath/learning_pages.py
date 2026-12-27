@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from .i18n import t
 from .learning import MAX_LESSONS, apply_lessons, habits
 from .pages import NAV, PRIVATE, load, render, signed_out
 from .places import Places
@@ -41,7 +42,6 @@ class LessonInput(BaseModel):
 
 def create_router(store: Store) -> APIRouter:
     router = APIRouter()
-    page_html = load("learned.html")
     SignedIn = Annotated[Session, Depends(session_required(store))]
     json_only = [Depends(require_json)]
 
@@ -49,7 +49,7 @@ def create_router(store: Store) -> APIRouter:
         if store.get_linked(account_id) is None:
             # The resident removed ClearPath while this was saving. Keep nothing.
             store.delete_account(account_id)
-            raise HTTPException(401, "Please sign in again.")
+            raise HTTPException(401, t("Please sign in again."))
 
     def change_watches(account_id: str, camera: str, change) -> None:
         """Run `change` on what is being watched on each of the camera's routes, and save it. If this
@@ -74,10 +74,10 @@ def create_router(store: Store) -> APIRouter:
         account_id = session.account.account_id
         finding = store.get_finding(account_id, body.finding)
         if finding is None:
-            raise HTTPException(404, "This is no longer on the list.")
+            raise HTTPException(404, t("This is no longer on the list."))
         name = body.name if body.kind == "name" else finding.name
         if name is not None and name not in THINGS:
-            raise HTTPException(422, "Choose a name from the list.")
+            raise HTTPException(422, t("Choose a name from the list."))
         now_ms = int(time.time() * 1000)
         # One of each per finding, so pressing twice changes nothing.
         prefix = "name" if body.kind == "name" else "spot"
@@ -123,7 +123,7 @@ def create_router(store: Store) -> APIRouter:
         session = current_session(store, request)
         if session is None:
             return signed_out()
-        response = render("What ClearPath has learned", page_html, active="settings", nav=NAV, scripts=["learned.js"])
+        response = render(t("What ClearPath has learned"), load("learned.html"), active="settings", nav=NAV, scripts=["learned.js"])
         renew(store, response, session)
         return response
 
@@ -165,7 +165,7 @@ def create_router(store: Store) -> APIRouter:
     def hide_habit(session: SignedIn, body: LessonInput) -> dict:
         account_id = session.account.account_id
         if not body.id.startswith("habit-"):
-            raise HTTPException(422, "That isn't a tip.")
+            raise HTTPException(422, t("That isn't a tip."))
         store.put_lesson(Lesson(account_id, body.id, "habit", int(time.time() * 1000)))
         still_linked(account_id)
         return {"status": "hidden"}
