@@ -259,7 +259,13 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
                     "name": places.camera(camera),
                     "off": camera in off,
                     "pictures": sorted(pictures.get(camera, []), reverse=True),
-                    "routes": [_route(r, store.get_watch(account_id, camera, r.route_id)) for r in places.on(camera)],
+                    "routes": [
+                        {
+                            **_route(r, store.get_watch(account_id, camera, r.route_id)),
+                            "where": places.where(camera, r.route_id),  # "" when there is only one route
+                        }
+                        for r in places.on(camera)
+                    ],
                     "can_add_route": not full and len(places.on(camera)) < limits.routes_per_camera,
                 }
                 for camera in places.cameras

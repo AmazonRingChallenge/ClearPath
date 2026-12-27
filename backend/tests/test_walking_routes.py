@@ -136,7 +136,7 @@ def test_choose_a_picture_and_save_a_route(home):
     assert save(jane, 2000).status_code == 200
     [camera] = jane.get("/api/cameras").json()["cameras"]
     drawn = {"id": "1", "name": "Walking route", "taken_ms": 2000, "points": ROUTE, "also_clear": [], "status": None}
-    assert camera["routes"] == [drawn]
+    assert camera["routes"] == [{**drawn, "where": ""}]
 
 
 def test_approved_picture_outlives_the_original_and_is_replaced(home):

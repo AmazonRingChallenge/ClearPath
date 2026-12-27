@@ -5,15 +5,17 @@ const ENDINGS = {
   cleared: (f) => `Seen clear ${when(f.ended_ms)}.`,
   dismissed: (f) => `Marked as nothing in the way ${when(f.ended_ms)}.`,
   restarted: (f) => `ClearPath started watching afresh ${when(f.ended_ms)}, because the route or its clear pictures changed.`,
+  removed: (f) => `The route was removed ${when(f.ended_ms)}.`,
 };
 
 const TAGS = {
   cleared: () => tag("Cleared", "check"),
   dismissed: () => tag("Not an obstruction", "check"),
   restarted: () => tag("Watching restarted", "history"),
+  removed: () => tag("Route removed", "history"),
 };
 
-function entry(found, cameraName) {
+function entry(found) {
   const picture = stage({
     src: imageUrl("picture", found.camera, found.seen_ms),
     alt: "Picture of the walking route, with a yellow box around the possible obstruction",
@@ -25,7 +27,7 @@ function entry(found, cameraName) {
     "section",
     { className: "card" },
     found.ended ? TAGS[found.ended]() : tag("Still there", "alert", "attention"),
-    element("h3", {}, `${cameraName}Flagged at ${timeOf(found.flagged_ms)}`),
+    element("h3", {}, `${found.where ? `${found.where}: flagged` : "Flagged"} at ${timeOf(found.flagged_ms)}`),
     element(
       "p",
       {},
@@ -50,11 +52,7 @@ function empty() {
 }
 
 try {
-  const [{ findings }, { cameras }] = await Promise.all([api("/api/history"), api("/api/cameras")]);
-  const name = (id) => {
-    const index = cameras.findIndex((c) => c.id === id);
-    return cameras.length > 1 && index >= 0 ? `Camera ${index + 1}: ` : "";
-  };
+  const { findings } = await api("/api/history");
   const parts = [];
   let day = null;
   for (const found of findings) {
@@ -62,7 +60,7 @@ try {
       day = dayName(found.flagged_ms);
       parts.push(element("h2", {}, sentence(day)));
     }
-    parts.push(entry(found, name(found.camera)));
+    parts.push(entry(found));
   }
   $("history").replaceChildren(...(parts.length ? parts : [empty()]));
 } catch (error) {

@@ -65,7 +65,7 @@ There is no password. Finishing account linking proves which Ring account the re
 | Address | What it shows |
 |---|---|
 | `/` | How the route is now and what needs attention. Signed out: what ClearPath is |
-| `/routes` | The walking route: mark it, see what's on it, manage clear pictures |
+| `/routes` | The walking routes: mark them, see what's on them, manage clear pictures, name cameras or stop using one |
 | `/history` | What was flagged each day, when, and when it cleared |
 | `/settings` | Links to the other settings pages, the account, signing out |
 
@@ -82,9 +82,11 @@ Ring doesn't let shared users connect apps, so people the resident invites sign 
 What keeps the two kinds of sign-in apart:
 
 - Family has its own cookie (`__Host-clearpath-family`) and its own addresses, `/shared` and `/api/shared`. The resident's pages accept only the resident's cookie.
-- Family requests name a finding, never an account or camera. The only picture they can get is the newest one of a current finding, on a camera shared with them, if pictures are on.
+- Family requests name a finding, never an account or camera (and a home only by the id described below). The only picture they can get is the newest one of a current finding, on a camera shared with them, if pictures are on.
 - Every request reads the member again, so removing someone or changing what they see works from their next click. Removing ClearPath in Ring signs everyone out.
 - Only hashes of links and cookies are stored. The name, and the email address if given, are deleted when the person is removed or leaves.
+
+**Several homes.** Someone can help in up to 20 homes in one browser, such as a caregiver or a home-care agency. Each home invites them separately and can remove them without touching the others. The cookie has one entry per home, and `/shared` lists the homes with those that need a look first. Requests say which home with `?home=`, the person's member id there, which works only if the cookie has an entry for it. An email address confirmed in one home counts for the others.
 
 **Tasks.** Anyone with access can say they're taking care of a finding, or mark it as moved (`TASK#<finding id>`). That never closes the finding: only a picture that shows the route clear does. If a later picture still shows the thing, it's open again. The home page shows the same status to the resident once someone has joined.
 
@@ -96,7 +98,11 @@ What keeps the two kinds of sign-in apart:
 
 - The approved picture is copied to `reference/<account>/<camera>/<time taken in ms>.jpg`, which the 7-day rule must not cover. If the bucket's rule would delete it, the Api Lambda logs an error saying so.
 - The route is stored as a polygon of 3 to 20 corners. Each corner is a share (0 to 1) of the picture's width and height. The top 12% is off limits because Ring's watermark covers its corners.
-- Each camera has one route. Saving again replaces the route and deletes the picture it used if that changed.
+- A camera can have several routes, and a home several cameras. Saving a route again replaces it and deletes the picture it used if that changed, unless another route on the camera uses the same one.
+- Everything saved for a route is under its key: the camera for the first route, `<camera>#<route id>` for the others (`store.route_key`). Routes from before there could be several keep their key, so upgrading needs no change to the data.
+- `places.py` says what a route is called in the app and in emails, such as "Hallway, Bed to bathroom".
+- `limits.py` has the only limits: 20 routes, 5 on one camera. To give plans different limits, decide there from the account. A lower limit stops new routes and never removes any.
+- When the resident stops using a camera, its pictures and routes are deleted, nobody they invited sees it any more, and the worker fetches nothing from it.
 - The resident can approve up to 4 more clear pictures of the same route (`POST /api/clear`), for light that makes the floor look different: a door open, a lamp on, night vision. This also dismisses a false alarm. Approving a blocked picture would hide the thing in it, so the page asks what they see first, and `POST /api/clear/remove` takes an approval back.
 
 ### Obstruction detection
@@ -107,7 +113,7 @@ After a picture is saved, the worker compares it with the approved ones and reme
 
 **Over time** (`obstructions.py`). Pictures only arrive with motion, seconds or hours apart, and often with a person in them. Something becomes a *possible obstruction* when the same spot looks the same in 3 pictures at least a minute apart that span at least 10 minutes. Someone passing by looks different each time. It goes away when the spot looks like an approved picture again. If someone is in front of it, nothing changes.
 
-The findings are kept per route in DynamoDB (`WATCH#<camera>`): the spots and times, no pictures. They start again when the route or its approved pictures change. `/routes` shows them. `route checked`, `possible obstruction found` and `possible obstruction gone` appear in the worker's logs.
+The findings are kept per route in DynamoDB (`WATCH#<route key>`): the spots and times, no pictures. They start again when the route or its approved pictures change. `/routes` shows them. `route checked`, `possible obstruction found` and `possible obstruction gone` appear in the worker's logs.
 
 **History.** Each possible obstruction is also saved on its own (`FINDING#<id>`, `store.Finding`): the spot and the times it was first seen, flagged, last seen and ended. It ends when a picture shows the route clear, when the resident says nothing was there, or when the route or its clear pictures change. It's deleted 30 days after that (`FINDING_DAYS`), through the table's `ttl`.
 

@@ -8,6 +8,8 @@ const URGENCY = ["attention", "problem", "setup", "waiting", "clear"]; // worst 
 
 const link = (text, href, className = "") => element("a", { className: `button ${className}`, href }, text);
 
+const routeLink = (camera, route) => `/routes#${new URLSearchParams({ camera: camera.id, route: route.id })}`;
+
 function hero(state, camera) {
   const words = element("div", {}, element("h1", {}, state.title), element("p", {}, state.text));
   const actions = {
@@ -20,14 +22,14 @@ function hero(state, camera) {
 }
 
 /** What to do about it. When family can see it too, everyone sees who is on it. */
-function whatNow(finding, { tasks, helpers }) {
+function whatNow(found, { tasks, helpers }) {
   const nothing = element("p", { className: "note" }, "Moved it? There's nothing to press. This goes away when your camera next sees the route clear.");
-  if (!finding || !(helpers || tasks[finding.id])) return [nothing];
-  const task = tasks[finding.id] ?? { state: "open" };
+  if (!helpers && !tasks[found.id]) return [nothing];
+  const task = tasks[found.id] ?? { state: "open" };
   const change = (action) => async () => {
     let problem = "";
     try {
-      await send("POST", "/api/tasks", { finding: finding.id, action });
+      await send("POST", "/api/tasks", { finding: found.id, action });
     } catch (error) {
       problem = error.message;
     }
@@ -41,8 +43,8 @@ function whatNow(finding, { tasks, helpers }) {
   return [element("p", { className: "note" }, taskText(task)), ...(actions.childElementCount ? [actions] : [])];
 }
 
-function attentionCard(camera, name, found, finding, family) {
-  const task = finding && family.tasks[finding.id];
+function attentionCard(camera, route, found, family) {
+  const task = family.tasks[found.id];
   const picture = stage({
     src: imageUrl("picture", camera.id, found.seen_ms),
     alt: "Newest picture of the walking route, with a yellow box around the possible obstruction",
@@ -53,10 +55,11 @@ function attentionCard(camera, name, found, finding, family) {
     "section",
     { className: "card" },
     task ? taskTag(task) : tag("Possible obstruction", "alert", "attention"),
+    ...(route.where ? [element("h3", {}, route.where)] : []),
     picture,
-    element("p", {}, `${name}Here since ${when(found.first_ms)}. Last seen ${when(found.seen_ms)}.`),
-    ...whatNow(finding, family),
-    element("div", { className: "actions" }, link("Open the route", "/routes", "secondary")),
+    element("p", {}, `Here since ${when(found.first_ms)}. Last seen ${when(found.seen_ms)}.`),
+    ...whatNow(found, family),
+    element("div", { className: "actions" }, link("Open the route", routeLink(camera, route), "secondary")),
   );
 }
 
@@ -75,36 +78,49 @@ function lastFinding(findings) {
   return `Last flagged ${day === "Today" || day === "Yesterday" ? day.toLowerCase() : day} at ${timeOf(last.flagged_ms)}`;
 }
 
+/** One answer for all routes: the most urgent one, and which route it is about. */
+function overall(states) {
+  const [{ route, state }] = states;
+  if (states.length === 1) return state;
+  if (state.kind === "attention") {
+    // Counts routes, not things: where two routes cross, one thing is on both.
+    const count = states.filter((s) => s.state.kind === "attention").length;
+    if (count > 1) return { ...state, title: `Something may be in the way on ${count} routes`, text: "See each one below." };
+  }
+  if (state.kind === "clear") {
+    const oldest = Math.min(...states.map((s) => s.route.status.checked_ms));
+    const watching = states.some((s) => s.route.status.watching);
+    return { ...state, title: watching ? "Nothing flagged right now" : "Your routes look clear", text: `All checked since ${when(oldest)}.` };
+  }
+  return { ...state, text: `${route.where}. ${state.text}` };
+}
+
 async function show() {
   const [{ cameras }, { findings }, family] = await Promise.all([api("/api/cameras"), api("/api/history"), api("/api/tasks")]);
-  const findingOf = (camera, found) => findings.find((f) => !f.ended && f.camera === camera.id && f.first_ms === found.first_ms && String(f.box) === String(found.box));
-  // A camera without a route isn't a task once another one has a route.
-  const used = cameras.some((c) => c.route) ? cameras.filter((c) => c.route) : cameras.slice(0, 1);
-  const states = used.map((camera) => ({ camera, state: routeState(camera) }));
-  states.sort((a, b) => URGENCY.indexOf(a.state.kind) - URGENCY.indexOf(b.state.kind));
-  const worst = states[0] ?? { state: routeState({ route: null }) };
-  const name = (camera) => (cameras.length > 1 ? `Camera ${cameras.indexOf(camera) + 1}: ` : "");
+  const places = cameras.flatMap((camera) => camera.routes.map((route) => ({ camera, route, state: routeState({ route }) })));
+  const states = [...places].sort((a, b) => URGENCY.indexOf(a.state.kind) - URGENCY.indexOf(b.state.kind));
+  const [first] = states;
+  const parts = [first ? hero(overall(states), first.camera) : hero(routeState({ route: null }), cameras.find((c) => c.pictures.length))];
 
-  const parts = [hero(worst.state, worst.camera)];
-  const flagged = states.flatMap(({ camera }) =>
-    (camera.route?.status?.obstructions ?? []).map((found) => attentionCard(camera, name(camera), found, findingOf(camera, found), family)),
+  const flagged = states.flatMap(({ camera, route }) =>
+    (route.status?.obstructions ?? []).map((found) => attentionCard(camera, route, found, family)),
   );
   if (flagged.length) parts.push(element("div", { id: "attention" }, element("h2", {}, "Please take a look"), ...flagged));
-  const notes = states
-    .map(({ camera, state }) => ({ camera, problem: state.problem ?? (state.kind === "problem" && camera !== worst.camera ? state : null) }))
-    .filter(({ problem }) => problem);
-  for (const { camera, problem } of notes) {
-    parts.push(element("p", { className: "note attention" }, element("strong", {}, `${name(camera)}${problem.title}. `), problem.text));
+  for (const place of states) {
+    const { route, state } = place;
+    const problem = state.problem ?? (state.kind === "problem" && place !== first ? state : null);
+    if (!problem) continue;
+    const title = route.where ? `${route.where}: ${problem.title}. ` : `${problem.title}. `;
+    parts.push(element("p", { className: "note attention" }, element("strong", {}, title), problem.text));
   }
-  if (cameras.some((c) => c.route)) {
+  if (places.length) {
+    const rows =
+      places.length === 1
+        ? [row("/routes", "route", "Your walking route", "See it, or change where it goes")]
+        : places.map(({ camera, route, state }) => row(routeLink(camera, route), "route", route.where, state.title));
     parts.push(
-      element("h2", {}, "Look closer"),
-      element(
-        "ul",
-        { className: "rows" },
-        row("/routes", "route", "Your walking route", "See it, or change where it goes"),
-        row("/history", "history", "History", lastFinding(findings)),
-      ),
+      element("h2", {}, places.length === 1 ? "Look closer" : "Your walking routes"),
+      element("ul", { className: "rows" }, ...rows, row("/history", "history", "History", lastFinding(findings))),
     );
   }
   $("home").replaceChildren(...parts);
