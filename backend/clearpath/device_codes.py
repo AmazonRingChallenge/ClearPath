@@ -44,11 +44,12 @@ def tidy(typed: str) -> str:
 def create_router(store: Store) -> APIRouter:
     router = APIRouter()
 
-    def new_code(account_id: str, person: str) -> str:
+    def new_code(people: list[tuple[str, str]]) -> str:
         code = "".join(secrets.choice(LETTERS) for _ in range(LENGTH))
-        store.put_sign_in_code(_hash(code), account_id, person, CODE_SECONDS)
-        if store.get_linked(account_id) is None:
-            store.delete_account(account_id)
+        store.put_sign_in_code(_hash(code), people, CODE_SECONDS)
+        for account_id, _ in people:
+            if store.get_linked(account_id) is None:
+                store.delete_account(account_id)
         return f"{code[:4]}-{code[4:]}"
 
     def body(request: Request, action: str, code: str = "") -> str:
@@ -74,17 +75,18 @@ def create_router(store: Store) -> APIRouter:
         session = current_session(store, request)
         if session is None:
             return signed_out()
-        code = new_code(session.account.account_id, RESIDENT_ID) if request.method == "POST" else ""
+        code = new_code([(session.account.account_id, RESIDENT_ID)]) if request.method == "POST" else ""
         return render("Another device", body(request, "/device-code", code), active="settings", nav=NAV)
 
     @router.get("/shared/device-code", response_class=HTMLResponse)
     @router.post("/shared/device-code", response_class=HTMLResponse)
     def family_code(request: Request) -> HTMLResponse:
-        session = family.current_family_session(store, request)
-        if session is None:
+        homes = family.current_homes(store, request)
+        if not homes:
             return render("Signed out", load("family-signed-out.html"), status=401)
-        member = session.member
-        code = new_code(member.account_id, member.member_id) if request.method == "POST" else ""
+        # One code for all the homes they help in.
+        people = [(h.member.account_id, h.member.member_id) for h in homes]
+        code = new_code(people) if request.method == "POST" else ""
         return render("Another device", body(request, "/shared/device-code", code))
 
     def ask(problem: str = "", status: int = 200) -> HTMLResponse:
@@ -100,21 +102,19 @@ def create_router(store: Store) -> APIRouter:
         # Otherwise another website could sign someone in to an account that isn't theirs.
         if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
             return ask("Please type the code here.", 403)
-        found = store.use_sign_in_code(_hash(tidy(code)))
-        wrong = ask("That code isn't right, or it's more than 10 minutes old. Please get a new one.", 422)
-        if found is None or store.get_linked(found[0]) is None:
-            return wrong
-        account_id, person = found
-        if person == RESIDENT_ID:
+        found = [(a, p) for a, p in store.use_sign_in_code(_hash(tidy(code))) if store.get_linked(a)]
+        if found and found[0][1] == RESIDENT_ID:
             response = RedirectResponse("/", status_code=303)
-            sign_in(store, response, account_id)
-        else:
-            member = store.get_member(account_id, person)
-            if member is None:
-                return wrong
+            sign_in(store, response, found[0][0])
+        elif members := [m for a, p in found if (m := store.get_member(a, p))]:
             response = RedirectResponse("/shared", status_code=303)
-            family.sign_in(store, response, member)
-        log.info("signed in with a device code", extra={"account_id": account_id, "person": person})
+            try:
+                family.sign_in(store, request, response, members)
+            except family.HomesFull:
+                return ask("This browser can't show any more homes. Leave one first.", 409)
+        else:
+            return ask("That code isn't right, or it's more than 10 minutes old. Please get a new one.", 422)
+        log.info("signed in with a device code", extra={"accounts": [a for a, _ in found]})
         return response
 
     return router

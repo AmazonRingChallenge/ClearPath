@@ -22,6 +22,7 @@ import numpy as np
 
 from .detection import GRID, Comparison, Picture, UnreadablePicture, align, box, compare, route_mask, same_thing
 from .images import ImageStore
+from .places import forget_route
 from .store import Finding, RouteWatch, Store, WalkingRoute, WatchedThing
 
 log = logging.getLogger(__name__)
@@ -60,12 +61,13 @@ def _is_obstruction(thing: WatchedThing) -> bool:
 def _finding(watch: RouteWatch, thing: WatchedThing) -> Finding:
     return Finding(
         account_id=watch.account_id,
-        id=thing.finding_id,
+        id=watch.finding_id(thing),
         camera=watch.camera,
         first_ms=thing.first_ms,
         flagged_ms=thing.flagged_ms,
         seen_ms=thing.seen_ms,
         box=thing.box,
+        route_id=watch.route_id,
     )
 
 
@@ -74,14 +76,34 @@ class ObstructionFinder:
         self.store = store
         self.images = images
 
-    def check(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> RouteWatch | None:
-        """Compare a new picture with the approved ones and remember what's new. None if it wasn't used."""
+    def check(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> list[RouteWatch]:
+        """Compare a new picture with the approved ones of every route on this camera, and remember
+        what's new. One entry for each route the picture was used for."""
         ids = {"account_id": account_id, "camera": camera, "taken_ms": taken_ms}
-        route = next((r for r in self.store.list_routes(account_id) if r.camera == camera), None)
-        if route is None:
-            return None
+        routes = [r for r in self.store.list_routes(account_id) if r.camera == camera]
+        if not routes:
+            return []
         try:
             picture = Picture(content)
+        except UnreadablePicture as exc:
+            log.warning("route not checked: a picture can't be read", extra={**ids, "reason": str(exc)})
+            return []
+        watches = []
+        for route in routes:
+            try:
+                watch = self._check_route(route, picture, taken_ms)
+            except Exception:
+                # One route's trouble must not keep the others from being checked.
+                log.exception("route check failed", extra={**ids, "route": route.route_id})
+                continue
+            if watch:
+                watches.append(watch)
+        return watches
+
+    def _check_route(self, route: WalkingRoute, picture: Picture, taken_ms: int) -> RouteWatch | None:
+        account_id, camera, route_id = route.account_id, route.camera, route.route_id
+        ids = {"account_id": account_id, "camera": camera, "route": route_id, "taken_ms": taken_ms}
+        try:
             result = self._compare(route, picture)
         except UnreadablePicture as exc:
             log.warning("route not checked: a picture can't be read", extra={**ids, "reason": str(exc)})
@@ -91,10 +113,10 @@ class ObstructionFinder:
             return None
 
         for _ in range(5):  # two pictures can be processed at the same time
-            old = self.store.get_watch(account_id, camera)
+            old = self.store.get_watch(account_id, camera, route_id)
             version = old.version if old else 0
             if old is None or old.route_version != route.version:
-                old = RouteWatch(account_id, camera, route.version, last_ms=route.taken_ms)
+                old = RouteWatch(account_id, camera, route.version, last_ms=route.taken_ms, route_id=route_id)
             if taken_ms <= old.last_ms:
                 # Ring returned the same picture for two events, or this one arrived late.
                 log.info("route not checked: a newer picture was already used", extra=ids)
@@ -111,6 +133,10 @@ class ObstructionFinder:
         if self.store.get_linked(account_id) is None:
             # The resident removed ClearPath while this was running. Keep nothing.
             self.store.delete_account(account_id)
+            return None
+        if not any(r.key == route.key for r in self.store.list_routes(account_id)):
+            # The resident removed the route while this was running.
+            forget_route(self.store, route, taken_ms)
             return None
         log.info(
             "route checked",
@@ -132,7 +158,8 @@ class ObstructionFinder:
             self.store.put_finding(finding)
         ids = {f.id for f in current}
         for finding in self.store.list_findings(watch.account_id):
-            if finding.camera == watch.camera and not finding.ended_ms and finding.id not in ids:
+            same_route = (finding.camera, finding.route_id) == (watch.camera, watch.route_id)
+            if same_route and not finding.ended_ms and finding.id not in ids:
                 self.store.end_finding(watch.account_id, finding.id, watch.last_ms, "cleared")
 
     def _compare(self, route: WalkingRoute, picture: Picture) -> Comparison | None:

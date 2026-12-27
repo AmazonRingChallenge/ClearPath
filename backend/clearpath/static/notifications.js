@@ -5,6 +5,7 @@ import { showOnly } from "./sections.js";
 
 const family = location.pathname.startsWith("/shared/");
 const API = `/api${family ? "/shared" : ""}/notifications`;
+const home = family ? location.search : ""; // which home, for someone who helps in several
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
 const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -23,7 +24,7 @@ async function idOf(endpoint) {
 
 function register() {
   const { endpoint, keys } = subscription.toJSON();
-  return send("PUT", `${API}/device`, { endpoint, ...keys, zone });
+  return send("PUT", `${API}/device${home}`, { endpoint, ...keys, zone });
 }
 
 /** Runs one change, shows the page again, then says how it went. */
@@ -62,7 +63,7 @@ async function turnOn() {
 
 async function turnOff() {
   // Only here, not subscription.unsubscribe(): this browser may also be used for another home.
-  return send("DELETE", `${API}/device`, { endpoint: subscription.endpoint });
+  return send("DELETE", `${API}/device${home}`, { endpoint: subscription.endpoint });
 }
 
 async function deviceCard() {
@@ -91,7 +92,7 @@ async function deviceCard() {
     element(
       "div",
       { className: "actions" },
-      button("Send a test", () => save(() => send("POST", `${API}/test`, { endpoint: subscription.endpoint }), "Sent. It should arrive in a few seconds.")),
+      button("Send a test", () => save(() => send("POST", `${API}/test${home}`, { endpoint: subscription.endpoint }), "Sent. It should arrive in a few seconds.")),
       button("Turn off", () => save(turnOff, "Notifications are off for this device."), "secondary"),
     ),
   ];
@@ -117,7 +118,7 @@ function showChoices() {
 const choose = () =>
   save(
     () =>
-      send("PUT", API, {
+      send("PUT", API + home, {
         alerts: $("alerts").checked,
         bedtime: $("bedtime").checked,
         bedtime_at: Number($("bedtime-at").value),
@@ -166,7 +167,7 @@ async function show() {
 }
 
 async function start() {
-  state = await api(API);
+  state = await api(API + home);
   if (supported) subscription = (await (await navigator.serviceWorker.getRegistration("/"))?.pushManager.getSubscription()) ?? null;
   if (subscription && state.devices.includes(await idOf(subscription.endpoint))) {
     state = await register(); // keeps its sign-in and time zone current
@@ -175,6 +176,7 @@ async function start() {
   showOnly("home");
 }
 
+$("see-week").firstElementChild.href += home;
 for (const id of ["alerts", "bedtime", "weekly", "bedtime-at"]) $(id).onchange = choose;
 $("choices").onsubmit = $("turns").onsubmit = (event) => event.preventDefault();
 start().catch((error) => {

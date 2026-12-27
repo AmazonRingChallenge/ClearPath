@@ -83,6 +83,10 @@ class ImageCapture:
     ) -> str | None:
         """Fetch and save the latest image since the motion. Returns its key, if saved."""
         ids = {"account_id": account_id, "device": device_id}
+        camera = camera_id(device_id, component_id)
+        if self._is_off(account_id, camera):
+            log.info("no image: the resident turned this camera off", extra=ids)
+            return None
         start_ms = (_to_ms(event_ms) or int(self.now() * 1000)) - WINDOW_LEAD_MS
         try:
             image = self._fetch(account_id, device_id, start_ms, component_id, seconds_left)
@@ -123,6 +127,9 @@ class ImageCapture:
             # The resident removed ClearPath while we were fetching. Keep nothing.
             log.info("image discarded: the account is no longer linked", extra=ids)
             return None
+        if self._is_off(account_id, camera):
+            log.info("image discarded: the resident just turned this camera off", extra=ids)
+            return None
         key = image_key(account_id, device_id, taken_ms, component_id)
         self.images.put(key, image.content)
         if self.store.get_linked(account_id) is None:
@@ -133,13 +140,17 @@ class ImageCapture:
         log.info("image captured", extra={**details, "key": key})
         if self.finder:
             try:
-                watch = self.finder.check(account_id, camera_id(device_id, component_id), taken_ms, image.content)
-                if watch and self.alerts:
-                    self.alerts.after_check(watch)
+                for watch in self.finder.check(account_id, camera, taken_ms, image.content):
+                    if self.alerts:
+                        self.alerts.after_check(watch)
             except Exception:
                 # The picture is saved. Raising would only make the queue fetch it again.
                 log.exception("route check failed", extra=ids)
         return key
+
+    def _is_off(self, account_id: str, camera: str) -> bool:
+        choice = self.store.get_camera(account_id, camera)
+        return bool(choice and choice.off)
 
     def _fetch(
         self,

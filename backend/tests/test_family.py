@@ -119,8 +119,13 @@ def make_finding(store, account, camera, seen, ended_ms=0) -> Finding:
     return finding
 
 
+def only_home(browser):
+    [home] = browser.get("/api/shared").json()["homes"]
+    return home
+
+
 def ids(browser):
-    return [f["id"] for f in browser.get("/api/shared").json()["findings"]]
+    return [f["id"] for f in only_home(browser)["findings"]]
 
 
 def act(browser, finding, action, path="/api/shared/tasks"):
@@ -152,7 +157,7 @@ def test_an_invitation_works_once(home):
 
     sam = home.join(token)
     assert sam.get("/shared").status_code == 200
-    assert sam.get("/api/shared").json()["home_name"] == "Margaret"
+    assert only_home(sam)["home_name"] == "Margaret"
     assert margaret.get("/api/family").json()["members"][0]["joined_at"]
     second = home.browser()
     assert second.post("/api/join", json={"token": token}).status_code == 404
@@ -284,7 +289,7 @@ def test_pictures_can_be_kept_private(home):
     margaret = home.resident()
     _, sam = home.helper(margaret, pictures=False)
     finding = home.find()
-    [shown] = sam.get("/api/shared").json()["findings"]
+    [shown] = only_home(sam)["findings"]
     assert shown["box"] is None
     assert sam.get("/api/shared/picture", params={"finding": finding.id}).status_code == 404
     assert act(sam, finding, "handle").status_code == 200
@@ -293,7 +298,7 @@ def test_pictures_can_be_kept_private(home):
 def test_family_loses_the_picture_when_the_spot_is_clear(home):
     _, sam = home.helper(home.resident())
     finding = home.find(ended_ms=now_ms())
-    assert ids(sam) == [] and len(sam.get("/api/shared").json()["cleared"]) == 1
+    assert ids(sam) == [] and len(only_home(sam)["cleared"]) == 1
     assert sam.get("/api/shared/picture", params={"finding": finding.id}).status_code == 404
     assert act(sam, finding, "handle").status_code == 409
 
@@ -396,7 +401,7 @@ def test_taking_care_of_something(home):
     finding = home.find()
 
     def task(browser):
-        [shown] = browser.get("/api/shared").json()["findings"]
+        [shown] = only_home(browser)["findings"]
         return shown["task"]["state"], shown["task"]["by"]
 
     assert task(sam) == ("open", None)
@@ -422,7 +427,7 @@ def test_a_removed_helper_is_no_longer_handling_it(home):
     finding = home.find()
     act(sam, finding, "handle")
     margaret.delete(f"/api/family/{sam_id}")
-    assert ana.get("/api/shared").json()["findings"][0]["task"]["state"] == "open"
+    assert only_home(ana)["findings"][0]["task"]["state"] == "open"
     assert act(ana, finding, "handle").status_code == 200
 
 
@@ -470,7 +475,7 @@ def turn_on(home, browser, email="sam@example.com", days=1):
     assert browser.put("/api/shared/alerts", json={"every_days": days, "email": email}).status_code == 200
     link = link_in(home.emails.sent[-1], "confirm")
     assert "Turn on" in home.browser().get(link).text  # looking changes nothing
-    assert browser.get("/api/shared").json()["alerts"]["confirmed"] is False
+    assert only_home(browser)["alerts"]["confirmed"] is False
     assert home.browser().post(link).status_code == 200
     home.emails.sent.clear()
 
@@ -535,7 +540,7 @@ def test_stopping_family_alerts_from_an_email(mail):
     assert email.unsubscribe_url == link_in(email, "stop")
     stranger = home.browser()
     assert stranger.get(email.unsubscribe_url).status_code == 200
-    assert sam.get("/api/shared").json()["alerts"]["every_days"] == 1
+    assert only_home(sam)["alerts"]["every_days"] == 1
     # What a mail app sends for its own Unsubscribe button.
     assert stranger.post(email.unsubscribe_url, data={"List-Unsubscribe": "One-Click"}).status_code == 200
     clock.now += 2 * 86_400
@@ -573,5 +578,5 @@ def test_a_refused_family_alert_is_tried_again(mail):
 def test_no_alert_choice_without_email():
     home = Home(MemoryStore())
     _, sam = home.helper(home.resident())
-    assert sam.get("/api/shared").json()["alerts"] is None
+    assert only_home(sam)["alerts"] is None
     assert sam.put("/api/shared/alerts", json={"every_days": 1, "email": "s@example.com"}).status_code == 503

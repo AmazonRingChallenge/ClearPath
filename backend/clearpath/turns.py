@@ -91,15 +91,15 @@ class Turns:
         others = [m.member_id for m in self.order if camera in m.cameras]
         return others.index(member.member_id) if member.member_id in others else len(others)
 
-    def reached(self, member: Member, camera: str, thing: WatchedThing) -> bool:
+    def reached(self, member: Member, watch: RouteWatch, thing: WatchedThing) -> bool:
         """Whether they should hear about this now: nobody is taking care of it, and it's their turn."""
-        finding = self.findings.get(thing.finding_id)
+        finding = self.findings.get(watch.finding_id(thing))
         if finding and task_view(finding, self.tasks.get(finding.id), self.ids).state != "open":
             return False
         if not self.hours:
             return True
         waited = waking_seconds(thing.flagged_ms // 1000, self.now, self.zone)
-        return waited >= self._place(member, camera) * self.hours * 3600
+        return waited >= self._place(member, watch.camera) * self.hours * 3600
 
     def passed_on(self, member: Member, watches: list[RouteWatch]) -> bool:
         """Whether someone else was told before them."""

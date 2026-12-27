@@ -1,6 +1,7 @@
 """Choosing notifications, and the weekly summary (what is sent, and when, is in reminders.py).
 
-For the resident, and the same again under /shared for each person they invited:
+For the resident, and the same again under /shared for each person they invited (with ?home= if
+they help in several homes, as in family_pages.py):
   GET    /notifications                 the page
   GET    /week                          the last 7 days, as in the weekly summary
   GET    /api/notifications             what this person chose
@@ -29,7 +30,7 @@ from dataclasses import dataclass, replace
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from . import family
@@ -140,9 +141,9 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
 
     # ── The same pages for the resident and for family ──────────────────────
 
-    def add_pages(prefix: str, find: Callable[[Request], Visitor | None], show: Callable[..., Response]) -> None:
-        def visitor(request: Request, response: Response) -> Visitor:
-            found = find(request)
+    def add_pages(prefix: str, find: Callable[[Request, str], Visitor | None], show: Callable[..., Response]) -> None:
+        def visitor(request: Request, response: Response, home: str = "") -> Visitor:
+            found = find(request, home)
             if found is None:
                 raise HTTPException(401, "Please sign in again.")
             response.headers.update(PRIVATE)
@@ -152,12 +153,12 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         api = f"/api{prefix}/notifications"
 
         @router.get(f"{prefix}/notifications", response_class=HTMLResponse)
-        def page(request: Request) -> Response:
-            return show(request, "Phone and reminders", lambda person: page_html, ["notifications.js"])
+        def page(request: Request, home: str = "") -> Response:
+            return show(request, home, "Phone and reminders", lambda person: page_html, ["notifications.js"])
 
         @router.get(f"{prefix}/week", response_class=HTMLResponse)
-        def week_page(request: Request) -> Response:
-            return show(request, "This week", week_html, [])
+        def week_page(request: Request, home: str = "") -> Response:
+            return show(request, home, "This week", week_html, [])
 
         @router.get(api)
         def read(who: Signed) -> dict:
@@ -215,7 +216,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
 
             change(person, count)
             note = Notification(
-                "Notifications are working", "ClearPath will reach you like this.", f"{prefix}/notifications", "test"
+                "Notifications are working", "ClearPath will reach you like this.", f"{prefix}/notifications{person.query}", "test"
             )
             if not send_to(store, push, mine, note):
                 raise HTTPException(502, "The test couldn't be sent. Turn notifications off and on again, then try once more.")
@@ -233,11 +234,11 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
             f'<p class="hint">ClearPath only checks when the camera sees movement, and it can miss things.</p>{back}'
         )
 
-    def find_resident(request: Request) -> Visitor | None:
+    def find_resident(request: Request, home: str = "") -> Visitor | None:
         session = current_session(store, request)
         return Visitor(Person(session.account.account_id), session.token_hash) if session else None
 
-    def show_resident(request: Request, title: str, body: Callable[[Person], str], scripts: list[str]) -> Response:
+    def show_resident(request: Request, home: str, title: str, body: Callable[[Person], str], scripts: list[str]) -> Response:
         session = current_session(store, request)
         if session is None:
             return signed_out()
@@ -245,16 +246,19 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         renew(store, response, session)
         return response
 
-    def find_family(request: Request) -> Visitor | None:
-        session = family.current_family_session(store, request)
+    def find_family(request: Request, home: str) -> Visitor | None:
+        session = family.current_family_session(store, request, home)
         return Visitor(Person(session.member.account_id, session.member), session.token_hash) if session else None
 
-    def show_family(request: Request, title: str, body: Callable[[Person], str], scripts: list[str]) -> Response:
-        session = family.current_family_session(store, request)
+    def show_family(request: Request, home: str, title: str, body: Callable[[Person], str], scripts: list[str]) -> Response:
+        homes = family.current_homes(store, request)
+        session = family.current_family_session(store, request, home)
+        if session is None and homes:
+            return RedirectResponse("/shared", status_code=303)  # several homes, and it isn't clear which one
         if session is None:
             return render("Signed out", load("family-signed-out.html"), status=401)
         response = render(title, body(Person(session.member.account_id, session.member)), scripts=scripts)
-        family.renew(store, response, session)
+        family.renew(store, response, homes)
         return response
 
     add_pages("", find_resident, show_resident)

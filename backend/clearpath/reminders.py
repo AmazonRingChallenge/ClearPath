@@ -29,8 +29,9 @@ from statistics import median
 from .alerts import DAY_SECONDS, ObstructionAlerts, email_link, news, roughly, tell_family
 from .emails import Email, EmailSender, compose
 from .family import RESIDENT, pack, task_view
+from .places import Places
 from .push import Notification, PushSender, Result
-from .store import RESIDENT_ID, Device, Member, NotifySettings, RouteWatch, Store
+from .store import RESIDENT_ID, Device, Member, NotifySettings, RouteWatch, Store, WalkingRoute
 from .turns import Turns, clock, is_night, local
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,11 @@ class Person:
     def page(self) -> str:
         return "/shared" if self.member else "/"
 
+    @property
+    def query(self) -> str:
+        """For addresses under /shared, where one person may help in several homes."""
+        return f"?home={self.member.member_id}" if self.member else ""
+
     def sees(self, camera: str) -> bool:
         return self.member is None or camera in self.member.cameras
 
@@ -71,47 +77,55 @@ def people(store: Store, account_id: str) -> list[Person]:
 # ── What the messages say ──────────────────────────────────────────────────
 
 
-def alert_note(person: Person, things: list, turn_passed: bool) -> Notification:
+def alert_note(person: Person, things: list, places: list[str], turn_passed: bool) -> Notification:
     longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
         found = f"Something new has been in the same spot for {longest}."
     else:
         found = f"{len(things)} new things are on the route. The first has been there for {longest}."
+    if places:
+        found += f" Where: {'; '.join(places)}."
     if turn_passed:
         found += " Nobody has said they'll take care of it yet."
     title = f"Possible obstruction at {person.member.home_name}'s home" if person.member else "Possible obstruction on your walking route"
-    return Notification(title, found, person.page, "alert")
+    return Notification(title, found, person.page, f"alert-{person.id}")
 
 
-def bedtime_note(person: Person, watches: Sequence[RouteWatch | None], zone: str, now: int) -> Notification:
-    """`watches` has one entry for each route, None if no picture has been compared with it yet."""
+def bedtime_note(
+    person: Person, watches: Sequence[tuple[WalkingRoute, RouteWatch | None]], places: Places, zone: str, now: int
+) -> Notification:
+    """`watches` has one entry for each route, with None if no picture has been compared with it yet."""
+
+    def at(watch: RouteWatch) -> str:
+        where = places.where(watch.camera, watch.route_id)
+        return f" ({where})" if where else ""
 
     def seen(ms: int) -> str:
         # When the camera last saw movement says when someone was up. Family doesn't need to know that.
         return "a picture from the last few hours" if person.member else f"the newest usable picture, from {clock(ms // 1000, zone)}"
 
     def note(title: str, body: str) -> Notification:
-        return Notification(title, body, person.page, "bedtime")
+        return Notification(title, body, person.page, f"bedtime-{person.id}")
 
-    known = [w for w in watches if w]
-    flagged = [t for w in known for t in w.things if t.flagged_ms]
+    known = [w for _, w in watches if w]
+    flagged = [w for w in known if any(t.flagged_ms for t in w.things)]
     if flagged:
         return note(
             "Something may still be in the way",
-            f"Before the lights go out: a possible obstruction on {person.route} hasn't been cleared yet.",
+            f"Before the lights go out: a possible obstruction on {person.route}{at(flagged[0])} hasn't been cleared yet.",
         )
     recent = [w for w in known if w.checked_ms / 1000 > now - FRESH_SECONDS and w.problem != "moved"]
     for watch in recent:
         if any(t.seen_ms == watch.checked_ms for t in watch.things):
             return note(
                 "Have a look before the lights go out",
-                f"There's something new on {person.route} in {seen(watch.checked_ms)}. It may only be someone walking by.",
+                f"There's something new on {person.route}{at(watch)} in {seen(watch.checked_ms)}. It may only be someone walking by.",
             )
     if watches and len(recent) == len(watches):
         oldest = min(w.checked_ms for w in recent)
         return note(
             "Nothing new was seen on the route",
-            f"That's {person.route} in {seen(oldest)}. ClearPath can miss things, so it's still worth a look.",
+            f"That's {person.route} in {seen(oldest)}{'' if len(recent) == 1 else ' or later'}. ClearPath can miss things, so it's still worth a look.",
         )
     return note(
         "No recent picture of the route",
@@ -151,16 +165,17 @@ def week(store: Store, person: Person, zone: str, now: int) -> Week:
             name = members[view.by].name if view.by in members else "Someone"
         return f" {name} said it was moved." if view.state == "resolved" else f" {name} offered to take care of it."
 
-    items, took = [], []
+    items, took, places = [], [], Places(store, person.account_id)
     for f in findings:
         moment = local(f.flagged_ms // 1000, zone)
-        start = f"{moment:%A}, {clock(f.flagged_ms // 1000, zone)}: "
+        where = places.where(f.camera, f.route_id)
+        start = f"{moment:%A}, {clock(f.flagged_ms // 1000, zone)}{f' ({where})' if where else ''}: "
         if f.ended_ms:
             took.append(f.ended_ms - f.flagged_ms)
             items.append(f"{start}clear again after {roughly(took[-1])}.{helper(f)}")
         else:
             items.append(f"{start}not cleared yet.{helper(f)}")
-    routes = [w for r in store.list_routes(person.account_id) if person.sees(r.camera) and (w := store.get_watch(person.account_id, r.camera))]
+    routes = [w for r in store.list_routes(person.account_id) if person.sees(r.camera) and (w := store.get_watch(person.account_id, r.camera, r.route_id))]
     checked = bool(findings) or any(w.checked_ms > since_ms for w in routes)
     if not checked:
         return Week("ClearPath had no usable pictures of the route this week, so it can't say how things were.", [], False)
@@ -252,12 +267,12 @@ class Reminders:
         turns = Turns(self.store, account_id, now)
         if not turns.hours and not any(s.alerts or s.bedtime or s.weekly for _, s in everyone):
             return
-        watches: dict[str, RouteWatch | None] = {}
+        watches: list[tuple[WalkingRoute, RouteWatch | None]] = []
         for route in self.store.list_routes(account_id):
-            watch = self.store.get_watch(account_id, route.camera)
+            watch = self.store.get_watch(account_id, route.camera, route.route_id)
             # What was found on an earlier version of the route no longer applies.
-            watches[route.camera] = watch if watch and watch.route_version == route.version else None
-        recent = [w for w in watches.values() if w and w.last_ms / 1000 > now - DAY_SECONDS]
+            watches.append((route, watch if watch and watch.route_version == route.version else None))
+        recent = [w for _, w in watches if w and w.last_ms / 1000 > now - DAY_SECONDS]
         if turns.hours and self.emails:
             for watch in recent:
                 tell_family(self.store, self.emails, self.base_url, watch, now)
@@ -295,25 +310,27 @@ class Reminders:
             return
         if now - settings.alert_sent_at < DAY_SECONDS:
             return
-        things, alerted = [], dict(settings.alerted)
+        things, alerted, where = [], dict(settings.alerted), []
+        places = Places(self.store, person.account_id)
         for watch in watches:
             if not person.sees(watch.camera):
                 continue
-            new = news(watch, settings.alerted.get(watch.camera, 0))
+            new = news(watch, settings.alerted.get(watch.key, 0))
             if person.member:
-                new = [t for t in new if turns.reached(person.member, watch.camera, t)]
+                new = [t for t in new if turns.reached(person.member, watch, t)]
             if new:
                 things += new
-                alerted[watch.camera] = max(t.flagged_ms for t in new)
+                alerted[watch.key] = max(t.flagged_ms for t in new)
+                where.append(places.where(watch.camera, watch.route_id))
         devices = self._devices(person) if things else []
         if not devices:
             return
         passed = bool(person.member) and turns.passed_on(person.member, watches)
-        note = alert_note(person, things, passed)
+        note = alert_note(person, things, [w for w in where if w], passed)
         claim = replace(settings, alert_sent_at=now, alerted=alerted)
         self._send(settings, claim, lambda: self._push_all(devices, note), "alert")
 
-    def _bedtime(self, person: Person, watches: dict[str, RouteWatch | None], now: int) -> None:
+    def _bedtime(self, person: Person, watches: list[tuple[WalkingRoute, RouteWatch | None]], now: int) -> None:
         settings = self.store.get_notify(person.account_id, person.id)
         if not settings or not settings.bedtime:
             return
@@ -322,11 +339,11 @@ class Reminders:
         late = here.hour * 60 + here.minute - settings.bedtime_at
         if settings.bedtime_day == today or not 0 <= late < BEDTIME_WINDOW:
             return
-        theirs = [w for camera, w in watches.items() if person.sees(camera)]
+        theirs = [(route, w) for route, w in watches if person.sees(route.camera)]
         devices = self._devices(person) if theirs else []
         if not devices:
             return
-        note = bedtime_note(person, theirs, settings.zone, now)
+        note = bedtime_note(person, theirs, Places(self.store, person.account_id), settings.zone, now)
         self._send(settings, replace(settings, bedtime_day=today), lambda: self._push_all(devices, note), "bedtime")
 
     def _weekly(self, person: Person, now: int) -> None:
@@ -353,9 +370,9 @@ class Reminders:
             claim = replace(claim, weekly_email_at=now)
             self._send(settings, claim, lambda: self.emails.send(email), "weekly email")
         elif devices := self._devices(person):
-            page = "/shared/week" if person.member else "/week"
+            page = f"/shared/week{person.query}" if person.member else "/week"
             title = f"The week at {person.member.home_name}'s home" if person.member else "Your week on ClearPath"
-            note = Notification(title, summary.headline, page, "weekly")
+            note = Notification(title, summary.headline, page, f"weekly-{person.id}")
             self._send(settings, claim, lambda: self._push_all(devices, note), "weekly notification")
 
     def _emailed_on(self, person: Person, day: date, zone: str) -> bool:

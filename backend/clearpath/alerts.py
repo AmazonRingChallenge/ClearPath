@@ -25,6 +25,7 @@ from urllib.parse import urlencode
 
 from .emails import Email, EmailSender, compose
 from .family import pack
+from .places import Places
 from .sessions import join_token
 from .store import RESIDENT_ID, AlertSettings, Member, RouteWatch, Store, WatchedThing
 from .turns import Turns, local, wants_email
@@ -62,13 +63,15 @@ def roughly(ms: int) -> str:
     return f"about {round(minutes / (24 * 60))} days"
 
 
-def obstruction_email(settings: AlertSettings, things: list[WatchedThing], base_url: str) -> Email:
+def obstruction_email(settings: AlertSettings, things: list[WatchedThing], base_url: str, where: str = "") -> Email:
     # Durations rather than times of day, because we don't know the resident's time zone.
     longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
         found = f"Something new has been in the same spot on your walking route for {longest}."
     else:
         found = f"{len(things)} new things are on your walking route. The first has been there for {longest}."
+    if where:
+        found += f" Where: {where}."
     stop = email_link(base_url, "/alerts/unsubscribe", settings)
     return compose(
         settings.email or "",
@@ -93,12 +96,16 @@ def family_link(base_url: str, path: str, member: Member) -> str:
     return f"{base_url}{path}?{urlencode({'a': pack(member.account_id, member.member_id, member.alert_key or '')})}"
 
 
-def family_email(member: Member, things: list[WatchedThing], base_url: str, turn_passed: bool = False) -> Email:
+def family_email(
+    member: Member, things: list[WatchedThing], base_url: str, where: str = "", turn_passed: bool = False
+) -> Email:
     longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
         found = f"Something new has been in the same spot on {member.home_name}'s walking route for {longest}."
     else:
         found = f"{len(things)} new things are on {member.home_name}'s walking route. The first has been there for {longest}."
+    if where:
+        found += f" Where: {where}."
     if turn_passed:
         found += " Nobody has said they'll take care of it yet."
     stop = family_link(base_url, "/shared/alerts/stop", member)
@@ -120,20 +127,21 @@ def tell_family(store: Store, emails: EmailSender, base_url: str, watch: RouteWa
     hasn't come (turns.py) hears later, from the timer in reminders.py."""
     sent = 0
     turns = Turns(store, watch.account_id, now)
+    where = Places(store, watch.account_id).where(watch.camera, watch.route_id)
     for member in store.list_members(watch.account_id):
         if not wants_email(member) or watch.camera not in member.cameras:
             continue
-        things = [t for t in news(watch, member.alerted.get(watch.camera, 0)) if turns.reached(member, watch.camera, t)]
+        things = [t for t in news(watch, member.alerted.get(watch.key, 0)) if turns.reached(member, watch, t)]
         if not things or now - member.alert_sent_at < member.alert_days * DAY_SECONDS:
             continue
         if weekly_email_today(store, watch.account_id, member.member_id, now):
             continue
         ids = {"account_id": watch.account_id, "member": member.member_id}
-        alerted = {**member.alerted, watch.camera: max(t.flagged_ms for t in things)}
+        alerted = {**member.alerted, watch.key: max(t.flagged_ms for t in things)}
         # Saved before sending, so two pictures handled at the same time can't both send.
         if not store.claim_family_alert(member, now, alerted):
             continue
-        if emails.send(family_email(member, things, base_url, turns.passed_on(member, [watch]))):
+        if emails.send(family_email(member, things, base_url, where, turns.passed_on(member, [watch]))):
             sent += 1
             log.info("family alert sent", extra=ids)
         else:
@@ -169,7 +177,7 @@ class ObstructionAlerts:
             before = self.store.get_alerts(watch.account_id)
             if before is None or not before.enabled or not before.email:
                 return False
-            told = before.alerted.get(watch.camera, 0)
+            told = before.alerted.get(watch.key, 0)
             # Only things the newest picture shows, so the email is true when it's sent.
             things = news(watch, told)
             if not things:
@@ -181,7 +189,7 @@ class ObstructionAlerts:
                 log.info("alert on hold: the weekly summary was today's email", extra=ids)
                 return False
             newest = max(t.flagged_ms for t in things)
-            claim = replace(before, last_sent_at=now, alerted={**before.alerted, watch.camera: newest})
+            claim = replace(before, last_sent_at=now, alerted={**before.alerted, watch.key: newest})
             # Saved before sending, so two pictures handled at the same time can't both send.
             if self.store.put_alerts(claim):
                 break
@@ -189,18 +197,19 @@ class ObstructionAlerts:
             log.warning("alert not sent: the settings kept changing", extra=ids)
             return False
 
-        if self.emails.send(obstruction_email(claim, things, self.base_url)):
+        where = Places(self.store, watch.account_id).where(watch.camera, watch.route_id)
+        if self.emails.send(obstruction_email(claim, things, self.base_url, where)):
             log.info("alert sent", extra={**ids, "things": len(things)})
             return True
-        self._undo(before, claim, watch.camera)
+        self._undo(before, claim, watch.key)
         return False
 
-    def _undo(self, before: AlertSettings, claim: AlertSettings, camera: str) -> None:
+    def _undo(self, before: AlertSettings, claim: AlertSettings, route_key: str) -> None:
         """The email wasn't accepted. Put the claim back so the next picture tries again."""
         for _ in range(5):
             current = self.store.get_alerts(before.account_id)
             if current is None or current.last_sent_at != claim.last_sent_at:
                 return
-            alerted = {**current.alerted, camera: before.alerted.get(camera, 0)}
+            alerted = {**current.alerted, route_key: before.alerted.get(route_key, 0)}
             if self.store.put_alerts(replace(current, last_sent_at=before.last_sent_at, alerted=alerted)):
                 return

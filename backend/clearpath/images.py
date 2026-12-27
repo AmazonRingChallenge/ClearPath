@@ -60,6 +60,10 @@ def image_key(account_id: str, device_id: str, taken_ms: int, component_id: str 
     return picture_key(account_id, camera_id(device_id, component_id), taken_ms)
 
 
+def _camera_prefixes(account_id: str, camera: str) -> tuple[str, str]:
+    return f"{account_prefix(account_id)}{camera}/", f"{reference_prefix(account_id)}{camera}/"
+
+
 class ImageStore(Protocol):
     def put(self, key: str, content: bytes) -> None: ...
     def list_pictures(self, account_id: str) -> list[tuple[str, int]]: ...  # (camera, taken_ms)
@@ -67,6 +71,7 @@ class ImageStore(Protocol):
     def put_reference(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> None: ...
     def get_reference(self, account_id: str, camera: str, taken_ms: int) -> bytes | None: ...
     def delete_reference(self, account_id: str, camera: str, taken_ms: int) -> None: ...
+    def delete_camera(self, account_id: str, camera: str) -> None: ...  # its pictures and approved ones
     def delete_account(self, account_id: str) -> None: ...
 
 
@@ -93,6 +98,10 @@ class MemoryImageStore:
 
     def delete_reference(self, account_id: str, camera: str, taken_ms: int) -> None:
         self.images.pop(reference_key(account_id, camera, taken_ms), None)
+
+    def delete_camera(self, account_id: str, camera: str) -> None:
+        prefixes = _camera_prefixes(account_id, camera)
+        self.images = {k: v for k, v in self.images.items() if k[: k.rfind("/") + 1] not in prefixes}
 
     def delete_account(self, account_id: str) -> None:
         prefixes = (account_prefix(account_id), reference_prefix(account_id))
@@ -146,13 +155,20 @@ class S3ImageStore:
     def delete_reference(self, account_id: str, camera: str, taken_ms: int) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=reference_key(account_id, camera, taken_ms))
 
+    def delete_camera(self, account_id: str, camera: str) -> None:
+        for prefix in _camera_prefixes(account_id, camera):
+            self._delete_prefix(prefix, only_here=True)
+
     def delete_account(self, account_id: str) -> None:
         for prefix in (account_prefix(account_id), reference_prefix(account_id)):
             self._delete_prefix(prefix)
 
-    def _delete_prefix(self, prefix: str) -> None:
+    def _delete_prefix(self, prefix: str, only_here: bool = False) -> None:
+        """`only_here` leaves out what is deeper: a device's other cameras are at <device>/<camera>/."""
         for page in self._keys(prefix):
-            keys = [{"Key": key} for key in page]
+            keys = [{"Key": key} for key in page if not only_here or "/" not in key.removeprefix(prefix)]
+            if not keys:
+                continue
             result = self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True})
             if result.get("Errors"):
                 # Raise so the event is retried: a removal must not leave images behind.
