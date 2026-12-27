@@ -69,7 +69,7 @@ There is no password. Finishing account linking proves which Ring account the re
 | `/history` | What was flagged each day, when, and when it cleared |
 | `/settings` | Links to the other settings pages, the account, signing out |
 
-They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The font (Figtree, SIL Open Font License) is served from here, so no page contacts another site. `effects.js` adds the light under the cursor and the bubbles on a press; pages work without it, and it stays still for people who ask their device for less motion.
+They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The logo is `logo.svg` (house and name), `mark.svg` (house only, for the browser tab), `touch-icon.png` (phone home screen) and `logo-email.png` (emails, a slightly darker orange for their light background). The font (Figtree, SIL Open Font License) is served from here, so no page contacts another site. `effects.js` adds the light under the cursor and the bubbles on a press; pages work without it, and it stays still for people who ask their device for less motion.
 
 ### Family access
 

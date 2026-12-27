@@ -110,14 +110,15 @@ def render(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#141517">
 <title>{html.escape(title)} · ClearPath</title>
-<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+<link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/touch-icon.png">
 <link rel="stylesheet" href="/static/app.css?v={_VERSION}">
 {script_tags}
 </head>
 <body{' class="has-tabs"' if nav else ""}>
 <a class="skip" href="#main">Skip to the page</a>
 <header class="top">
-<a href="/" class="brand"><img src="/static/logo.svg" alt="" width="40" height="40">ClearPath</a>
+<a href="/" class="brand"><img src="/static/logo.svg" alt="ClearPath" width="164" height="44"></a>
 {_nav(nav, active) if nav else ""}
 </header>
 <main id="main">

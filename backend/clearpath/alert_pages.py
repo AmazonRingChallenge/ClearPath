@@ -212,6 +212,7 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
                 f"{code} is your ClearPath code",
                 [f"Type it on the ClearPath page to {what}. It works for 15 minutes."],
                 after_button=["If you didn't ask for this, you can ignore this email. Don't share the code with anyone."],
+                site=base_url,
             )
         )
         if not sent:
@@ -311,6 +312,7 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
                 ["This is a test. When something may be blocking your walking route, the email will look like this one."],
                 button=("Open ClearPath", email_link(base_url, "/alerts/open", settings)),
                 footer=[("Change your alerts", email_link(base_url, "/alerts/unsubscribe", settings))],
+                site=base_url,
             )
             if not emails.send(email):
                 raise Problem(NOT_SENT, 502)

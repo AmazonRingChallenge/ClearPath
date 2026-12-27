@@ -25,6 +25,11 @@ MINUTE = 60_000
 START = 1_800_000_000_000
 
 
+def only_logo(page: str) -> bool:
+    """An email may show ClearPath's logo, but never a camera picture."""
+    return page.count("<img") == 1 and f'<img src="{BASE}/static/logo-email.png"' in page
+
+
 class Refusing(MemoryEmailSender):
     refuse = False
 
@@ -268,7 +273,7 @@ def test_one_email_per_thing_without_a_picture():
     assert a.check(thing(t, t), last=t)
     [email] = a.emails.sent
     assert email.subject == "Possible obstruction on your walking route"
-    assert "about 15 minutes" in email.text and "<img" not in email.html
+    assert "about 15 minutes" in email.text and only_logo(email.html)
     assert email.unsubscribe_url == link_in(email, "/alerts/unsubscribe")[0]
     a.time += 3 * DAY_SECONDS
     assert not a.check(thing(t, t + MINUTE), last=t + MINUTE)  # already told
