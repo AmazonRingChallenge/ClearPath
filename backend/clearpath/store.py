@@ -63,6 +63,8 @@ class WalkingRoute:
     points: list[tuple[float, float]]  # polygon corners, as shares of the image's width and height
     updated_at: int  # epoch seconds
     also_clear: list[int] = field(default_factory=list)  # more approved pictures, for other light
+    # Epoch seconds. When watching began here, kept when the route changes. 0 if saved before this was recorded.
+    first_saved_at: int = 0
 
     @property
     def version(self) -> str:
@@ -658,6 +660,7 @@ class DynamoStore:
             points=[(x, y) for x, y in json.loads(item["points"])],
             updated_at=int(item["updated_at"]),
             also_clear=[int(ms) for ms in item.get("also_clear", [])],
+            first_saved_at=int(item.get("first_saved_at", 0)),
         )
 
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None:

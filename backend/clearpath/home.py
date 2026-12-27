@@ -4,8 +4,10 @@
   GET  /history      what was flagged, day by day
   GET  /settings     the other settings pages, the account, signing out
   GET  /api/history
+  GET  /api/changes  one value that changes when anything on the home page would (live.js)
 """
 
+import hashlib
 import html
 from typing import Annotated
 
@@ -15,6 +17,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from .family import current_family_session
 from .pages import NAV, PRIVATE, load, render, settings_list, signed_out
 from .sessions import Session, current_session, renew, session_required
+from .setup import leave_setup
 from .store import FINDING_DAYS, Store
 
 
@@ -23,11 +26,11 @@ def create_router(store: Store) -> APIRouter:
     welcome, home, settings = load("welcome.html"), load("home.html"), load("settings.html")
     history = load("history.html").replace("{days}", str(FINDING_DAYS))
 
-    def show(request: Request, title: str, body: str, active: str, scripts: list[str]) -> HTMLResponse:
+    def show(request: Request, title: str, body: str, active: str, scripts: list[str], wide: bool = False) -> HTMLResponse:
         session = current_session(store, request)
         if session is None:
             return signed_out()
-        response = render(title, body, active=active, nav=NAV, scripts=scripts)
+        response = render(title, body, active=active, nav=NAV, scripts=scripts, wide=wide)
         renew(store, response, session)
         return response
 
@@ -37,11 +40,13 @@ def create_router(store: Store) -> APIRouter:
             if current_family_session(store, request):
                 return RedirectResponse("/shared", status_code=303)
             return render("A clear path through home", welcome)
-        return show(request, "Home", home, "home", ["home.js"])
+        response = show(request, "Home", home, "home", ["home.js"], wide=True)
+        leave_setup(response)
+        return response
 
     @router.get("/history", response_class=HTMLResponse)
     def history_page(request: Request) -> HTMLResponse:
-        return show(request, "History", history, "history", ["history.js"])
+        return show(request, "History", history, "history", ["history.js"], wide=True)
 
     @router.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request) -> HTMLResponse:
@@ -53,7 +58,10 @@ def create_router(store: Store) -> APIRouter:
     @router.get("/api/history")
     def history_data(session: Annotated[Session, Depends(session_required(store))], response: Response) -> dict:
         response.headers.update(PRIVATE)
+        account_id = session.account.account_id
+        watched = [r.first_saved_at or r.updated_at for r in store.list_routes(account_id)]
         return {
+            "since_ms": min(watched) * 1000 if watched else None,  # when watching began
             "findings": [
                 {
                     "id": f.id,
@@ -65,8 +73,23 @@ def create_router(store: Store) -> APIRouter:
                     "ended_ms": f.ended_ms or None,
                     "ended": f.ended,
                 }
-                for f in store.list_findings(session.account.account_id)
+                for f in store.list_findings(account_id)
             ]
         }
+
+    @router.get("/api/changes")
+    def changes(session: Annotated[Session, Depends(session_required(store))], response: Response) -> dict:
+        """Cheap enough to ask every few seconds: no pictures are listed or read."""
+        response.headers.update(PRIVATE)
+        account_id = session.account.account_id
+        routes = store.list_routes(account_id)
+        state = [
+            routes,
+            [store.get_watch(account_id, r.camera) for r in routes],
+            store.list_findings(account_id),
+            sorted(store.list_tasks(account_id), key=lambda t: t.finding_id),
+            [(m.member_id, m.name, bool(m.joined_at)) for m in store.list_members(account_id)],
+        ]
+        return {"version": hashlib.sha256(repr(state).encode()).hexdigest()[:16]}
 
     return router

@@ -6,7 +6,7 @@ Routes that the Ring Developer Portal points at:
   POST /ring/link        the resident confirms on our page; we finish the link with Ring
   POST /oauth/token      Token Exchange URL (Ring posts the one-time authorization code)
   POST /webhooks/ring    Webhook URL (signed events)
-The other pages are in home.py, walking_routes.py, account.py and family_pages.py, and their shared look in pages.py.
+The other pages are in home.py, setup.py, display.py, walking_routes.py, account.py and family_pages.py, and their shared look in pages.py.
 GET on /oauth/token and /webhooks/ring answers the portal's reachability probe.
 """
 
@@ -23,14 +23,14 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import account, family_pages, home, walking_routes
+from . import account, display, family_pages, home, setup, walking_routes
 from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
 from .emails import EmailSender
 from .events import EventQueue
 from .images import ImageStore
-from .pages import NAV, icon, render, static_files
+from .pages import NAV, ViewMiddleware, icon, render, static_files
 from .ring_client import RingAuth, RingClient, RingError
 from .sessions import sign_in
 from .store import Store, TokenRecord
@@ -66,7 +66,10 @@ EXPIRED_BODY = message(
 def create_app(deps: Deps) -> FastAPI:
     app = FastAPI(title="ClearPath", docs_url=None, redoc_url=None, openapi_url=None)
     signing_key = deps.creds.hmac_signing_key
+    app.add_middleware(ViewMiddleware)
     app.include_router(home.create_router(deps.store))
+    app.include_router(setup.create_router(deps.store))
+    app.include_router(display.create_router(deps.store))
     app.include_router(walking_routes.create_router(deps.store, deps.images))
     app.include_router(create_alert_router(deps.store, deps.emails, deps.base_url))
     app.include_router(family_pages.create_router(deps.store, deps.images, deps.emails, deps.base_url))
@@ -165,8 +168,8 @@ def create_app(deps: Deps) -> FastAPI:
 <div class="hero"><img src="/static/scene-clear.svg" alt="">
 <div><h1>ClearPath is connected</h1>
 <p>Connected as {html.escape(matched.account_identifier)}.</p>
-<p>Next, choose a clear picture from your camera and mark the walking route on it.</p>
-<div class="actions"><a class="button" href="/routes">Set up your walking route</a></div></div></div>
+<p>Next, three short steps set up your walking route and alerts.</p>
+<div class="actions"><a class="button" href="/setup">Start setup</a></div></div></div>
 <p class="hint">You're signed in to ClearPath in this browser. If other people use this device,
 you can sign out in Settings when you're done.</p>
 """

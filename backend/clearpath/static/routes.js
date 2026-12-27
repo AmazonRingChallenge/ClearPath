@@ -21,6 +21,7 @@ function show(name) {
   say("");
   window.scrollTo(0, 0);
   $(name).querySelector("h1")?.focus();
+  document.dispatchEvent(new CustomEvent("clearpath:step", { detail: name })); // for setup.js
 }
 
 const cameraName = (index) => (cameras.length > 1 ? `Camera ${index + 1}` : "Your camera");
@@ -63,9 +64,10 @@ function showPick(only = null, purpose = "route") {
     const addPictures = () => {
       for (const takenMs of camera.pictures.slice(shown, shown + PAGE_SIZE)) {
         const label = sentence(when(takenMs));
-        const img = element("img", { alt: "", loading: "lazy", src: imageUrl("picture", camera.id, takenMs) });
+        const img = element("img", { alt: "", loading: "lazy", className: "loading", src: imageUrl("picture", camera.id, takenMs) });
         const tile = button("", () => choose(camera.id, takenMs), "picture");
         tile.append(img, element("span", {}, label));
+        img.onload = () => img.classList.remove("loading");
         img.onerror = () => tile.remove(); // deleted since the list was loaded
         grid.append(tile);
       }
@@ -86,6 +88,18 @@ function showPick(only = null, purpose = "route") {
     }
   };
   show("pick");
+  if (!cameras.some((c) => c.pictures.length)) waitForPictures(() => showPick(only, purpose));
+}
+
+/** Looks for the first picture by itself, so nobody has to keep pressing the button. */
+function waitForPictures(found) {
+  setTimeout(async () => {
+    if ($("pick").hidden || cameras.some((c) => c.pictures.length)) return;
+    if (!document.hidden) await load().catch(() => {});
+    if ($("pick").hidden) return;
+    if (cameras.some((c) => c.pictures.length)) found();
+    else waitForPictures(found);
+  }, 10_000);
 }
 
 // ── Step 2: mark the route ───────────────────────────────────────────────

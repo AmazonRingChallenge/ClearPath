@@ -1,10 +1,18 @@
 <h1>History</h1>
 <p>What ClearPath noticed on your walking route in the last {days} days.</p>
 <p id="message" role="alert" hidden></p>
-<div id="history" aria-live="polite"><p class="hint">Loading…</p></div>
+<div class="columns side-first">
+<div>
+<div id="history" aria-live="polite">
+  <p class="visually-hidden">Loading…</p>
+  <div class="bone medium loading"></div><div class="bone medium loading"></div>
+</div>
 <details>
   <summary>What is kept here</summary>
   <p>Only the times and the spot on the route, for {days} days. Pictures are deleted after 7 days, so older entries
   have no picture. ClearPath checks the route when your camera sees motion, so times can be later than what
   really happened.</p>
 </details>
+</div>
+<aside><section class="card" id="calendar" hidden></section></aside>
+</div>
