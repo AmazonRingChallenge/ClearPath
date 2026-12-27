@@ -23,7 +23,7 @@ def leave_setup(response) -> None:
 def _done(done: bool, yes: str, no: str, link: str, action: str) -> str:
     if done:
         return f'<li>{icon("check")}<span>{yes}</span></li>'
-    return f'<li>{icon("alert")}<span>{no} <a href="{link}">{action}</a></span></li>'
+    return f'<li class="todo">{icon("alert")}<span>{no} <a href="{link}">{action}</a></span></li>'
 
 
 def create_router(store: Store) -> APIRouter:

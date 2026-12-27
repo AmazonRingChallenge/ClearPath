@@ -68,6 +68,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | New look, home page, 30-day history, safer wording for "nothing is in the way" | Built and tested, not yet on staging |
 | Email alerts with a daily or weekly limit, sign-in with an emailed code | Built and tested, not yet on staging |
 | Family access: invite by link, choose what each person sees, remove at any time | Built and tested, not yet on staging |
+| Guided setup, before and after pictures, calendar, clear streak, live home page, simple view, light mode, text size, home-screen app | Built and tested, not yet on staging |
 | Tasks: say who is taking care of a possible obstruction, or mark it as moved | Built and tested, not yet on staging |
 | Phone notifications, bedtime check, weekly summary, family told one at a time, sign-in codes for another device | Built and tested, not yet on staging or a real phone |
 | Several routes per camera, named cameras, turning a camera off | Built and tested, not yet on staging |
@@ -96,6 +97,7 @@ Newest first.
 | Date | What happened |
 |---|---|
 | 2026-12-27 | Phone notifications, bedtime check, weekly summary and family turns built. |
+| 2026-12-27 | Guided setup and the polish list built: two-column layout, before and after slider, home-screen app, calendar, streak, live updates, simple view, light mode and text size. |
 | 2026-12-27 | Several routes, cameras and homes built. Existing routes, pictures and history carry over unchanged. |
 | 2026-12-27 | Jason's ClearPath logo, redrawn as a vector in the app's orange, added to the pages, browser tab, phone home-screen icon and emails. |
 | 2026-12-26 | New look, home page and history built, then changed to a dark smart-home style with hover and press effects. |

@@ -65,11 +65,24 @@ There is no password. Finishing account linking proves which Ring account the re
 | Address | What it shows |
 |---|---|
 | `/` | How the route is now and what needs attention. Signed out: what ClearPath is |
+| `/setup`, `/setup/done` | Guided setup: a welcome, then `/routes` and `/alerts` with a progress bar above them, then what is on and what is left |
 | `/routes` | The walking routes: mark them, see what's on them, manage clear pictures, name cameras or stop using one |
-| `/history` | What was flagged each day, when, and when it cleared |
+| `/history` | What was flagged each day, when, and when it cleared, with a calendar to pick a day from |
 | `/settings` | Links to the other settings pages, the account, signing out |
+| `/display` | Text size, light or dark, simple view. No sign-in needed |
+| `/install` | How to add ClearPath to a phone's home screen. No sign-in needed |
 
 They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The logo is `logo.svg` (house and name), `mark.svg` (house only, for the browser tab), `touch-icon.png` (phone home screen) and `logo-email.png` (emails, a slightly darker orange for their light background). The font (Figtree, SIL Open Font License) is served from here, so no page contacts another site. `effects.js` adds the light under the cursor and the bubbles on a press; pages work without it, and it stays still for people who ask their device for less motion.
+
+**Display choices** (`display.py`) are kept in a cookie on the device. `ViewMiddleware` reads it and `render()` puts them on `<html>`, so every page follows them. Dark is the default. In new styles use the colour variables at the top of `app.css`, which both modes define. Simple view shows one status and one button on the home page and hides the menu.
+
+**Guided setup** (`setup.py`) stores nothing. A cookie says someone is in setup, `render()` then adds the bar to the pages in `SETUP_PAGES`, and opening the home page ends it.
+
+**Live updates**: while the home page is on screen, `live.js` asks `/api/changes` every 20 seconds (every minute after 10 minutes) and reloads the data when the answer differs.
+
+**Days clear** counts calendar days since the last finding ended, or since the first route was saved (`first_saved_at`). A finding the resident dismissed doesn't count. It shows only while the newest check is clear. A green dot in the calendar means nothing was flagged that day, not that a picture was checked.
+
+**Before and after** (`compare.js`) shows the approved clear picture next to the newest one. Family members don't get it, because they aren't given the approved pictures.
 
 ### Family access
 
