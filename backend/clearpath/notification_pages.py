@@ -19,8 +19,6 @@ From the weekly email, without a sign-in:
   GET    /sw.js                         the script the browser runs when a notification arrives
 """
 
-from __future__ import annotations
-
 import html
 import logging
 import secrets
