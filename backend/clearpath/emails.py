@@ -123,7 +123,7 @@ _HTML = """<!DOCTYPE html>
 <body style="margin:0;padding:0;background:{background}">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;color:{ink}">
-<tr><td style="padding:0 8px 16px;font-size:20px;font-weight:700;color:{ink}">ClearPath</td></tr>
+<tr><td style="padding:0 8px 16px;font-size:20px;font-weight:700;color:{ink}">{logo}</td></tr>
 <tr><td style="padding:32px;background:#ffffff;border-radius:20px;font-size:18px;line-height:1.6">
 <h1 style="margin:0 0 16px;font-size:26px;line-height:1.25">{heading}</h1>
 {body}</td></tr>
@@ -143,6 +143,7 @@ def compose(
     after_button: Sequence[str] = (),
     footer: Sequence[str | tuple[str, str]] = (),  # lines; a tuple is a link: label, address
     unsubscribe_url: str | None = None,
+    site: str | None = None,  # ClearPath's public address, where the logo is. Without it the name is written out.
 ) -> Email:
     """An email in ClearPath's look, as text and HTML. Everything passed in is plain text."""
 
@@ -171,7 +172,15 @@ def compose(
         else:
             foot.append(html.escape(line))
             lines.append(line)
+    logo = "ClearPath"
+    if site:
+        # A PNG, because mail apps don't show SVG. The name is there for apps that block pictures.
+        logo = (
+            f'<img src="{html.escape(site)}/static/logo-email.png" alt="ClearPath" width="164" height="44" '
+            f'style="display:block;border:0">'
+        )
     page = _HTML.format(
+        logo=logo,
         subject=html.escape(subject),
         heading=html.escape(subject),
         body="".join(parts),

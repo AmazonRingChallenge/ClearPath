@@ -67,3 +67,9 @@ def test_only_one_plain_address_is_accepted(bad):
 
 def test_addresses_are_tidied():
     assert clean_address("  Jane.O'Hara+ring@Example.com ") == "jane.o'hara+ring@example.com"
+
+
+def test_the_logo_is_shown_from_the_site_and_the_name_without_one():
+    with_site = compose("jane@example.com", "Hello", ["Hi"], site="https://x.test")
+    assert 'src="https://x.test/static/logo-email.png" alt="ClearPath"' in with_site.html
+    assert "<img" not in compose("jane@example.com", "Hello", ["Hi"]).html

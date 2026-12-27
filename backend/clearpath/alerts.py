@@ -72,6 +72,7 @@ def obstruction_email(settings: AlertSettings, things: list[WatchedThing], base_
         ],
         footer=[f"{FREQUENCIES[settings.every_days]}.", ("Get fewer of these emails, or none", stop)],
         unsubscribe_url=stop,
+        site=base_url,
     )
 
 
@@ -102,6 +103,7 @@ def family_email(member: Member, things: list[WatchedThing], base_url: str) -> E
         after_button=["Open this on a device where you're signed in to ClearPath."],
         footer=[f"{FREQUENCIES[member.alert_days]}.", ("Stop these emails", stop)],
         unsubscribe_url=stop,
+        site=base_url,
     )
 
 

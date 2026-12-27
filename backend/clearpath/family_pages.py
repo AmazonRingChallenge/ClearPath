@@ -159,6 +159,7 @@ def create_router(
                 button=("See the invitation", f"{base_url}/join#{token}"),
                 after_button=["This link is just for you. It works once, within 7 days."],
                 footer=[f"If you don't know {member.home_name}, you can ignore this email."],
+                site=base_url,
             )
         )
 
@@ -380,6 +381,7 @@ def create_router(
                 [f"Do you want an email when something may be in the way in {member.home_name}'s home?"],
                 button=("Confirm", family_link(base_url, "/shared/alerts/confirm", member)),
                 after_button=["If you didn't ask for this, you can ignore this email and you won't get any more."],
+                site=base_url,
             )
         )
         if not sent:

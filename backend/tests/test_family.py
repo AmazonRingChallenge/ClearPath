@@ -23,6 +23,11 @@ JPEG = b"\xff\xd8\xff\xe0"
 SHAPE = [(0.4, 0.5), (0.6, 0.5), (0.8, 0.9), (0.2, 0.9)]
 
 
+def only_logo(page: str) -> bool:
+    """An email may show ClearPath's logo, but never a camera picture."""
+    return page.count("<img") == 1 and '<img src="https://clearpath.example/static/logo-email.png"' in page
+
+
 def now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -485,7 +490,7 @@ def test_family_alerts_need_a_choice_and_a_confirmed_address(mail):
     alerts.after_check(seen_now())
     [email] = home.emails.sent
     assert email.to == "sam@example.com" and "Margaret's home" in email.subject
-    assert "https://clearpath.example/shared" in email.text and "/api/" not in email.html and "<img" not in email.html
+    assert "https://clearpath.example/shared" in email.text and "/api/" not in email.html and only_logo(email.html)
 
 
 def test_each_person_has_their_own_limit(mail):

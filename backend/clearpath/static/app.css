@@ -36,7 +36,8 @@ body::before {
 }
 .top, main, footer { max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 1rem; padding-bottom: 1rem; }
-.brand { display: inline-flex; align-items: center; gap: .625rem; font-weight: 600; font-size: 1.375rem; letter-spacing: -.01em; color: var(--ink); text-decoration: none; }
+.brand { flex: none; color: var(--accent); }
+.brand img { display: block; }
 footer { margin-top: 2.5rem; padding-bottom: 2rem; color: var(--muted); font-size: 1rem; }
 .skip { position: absolute; left: -99rem; }
 .skip:focus { left: 1rem; top: 1rem; z-index: 20; padding: .75rem 1rem; background: var(--solid); }

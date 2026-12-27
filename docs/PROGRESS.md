@@ -92,6 +92,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-27 | Jason's ClearPath logo, redrawn as a vector in the app's orange, added to the pages, browser tab, phone home-screen icon and emails. |
 | 2026-12-26 | New look, home page and history built, then changed to a dark smart-home style with hover and press effects. |
 | 2026-12-26 | Account deletion inside ClearPath built. |
 | 2026-12-26 | Email alerts built. |
