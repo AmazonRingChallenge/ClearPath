@@ -59,7 +59,7 @@ class Person:
 
     @property
     def page(self) -> str:
-        return "/shared" if self.member else "/"
+        return f"/shared#{self.member.member_id}" if self.member else "/"
 
     @property
     def query(self) -> str:

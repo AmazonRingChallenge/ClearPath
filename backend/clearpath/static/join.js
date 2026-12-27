@@ -1,5 +1,5 @@
 // Accepting an invitation. The token is after the # in the link, which browsers never send to a server.
-import { $, send } from "./app.js";
+import { $, say, send } from "./app.js";
 import { showOnly } from "./sections.js";
 
 const token = location.hash.slice(1);
@@ -15,10 +15,11 @@ async function start() {
     $("join").onclick = async () => {
       $("join").disabled = true;
       try {
-        await send("POST", "/api/join", { token });
-        location.replace("/shared");
-      } catch {
+        const { home } = await send("POST", "/api/join", { token });
+        location.replace(`/shared#${home}`);
+      } catch (error) {
         showOnly("used");
+        say(error.message);
       }
     };
     showOnly("invitation");

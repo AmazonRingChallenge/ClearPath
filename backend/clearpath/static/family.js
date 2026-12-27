@@ -6,7 +6,7 @@ let family = null; // what /api/family returned
 
 const memberPath = (member) => `/api/family/${member.id}`;
 const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(undefined, { month: "long", day: "numeric" });
-const cameraLabel = (id) => `Camera ${family.cameras.indexOf(id) + 1}`;
+const cameraLabel = (id) => family.cameras.find((c) => c.id === id).name;
 
 async function load() {
   family = await api("/api/family");
@@ -16,7 +16,7 @@ async function load() {
 
 /** Camera ticks (only when there is a choice) and the pictures choice. `read` returns what was chosen. */
 function accessFields(member) {
-  const cameras = family.cameras.map((id) => {
+  const cameras = family.cameras.map(({ id }) => {
     const input = element("input", { type: "checkbox", checked: member ? member.cameras.includes(id) : false });
     return { id, input };
   });
@@ -42,7 +42,7 @@ function accessFields(member) {
   }
   parts.push(element("fieldset", {}, element("legend", {}, "What can they see?"), ...choices.map((c) => c.label)));
   const read = () => ({
-    cameras: single ? [...family.cameras] : cameras.filter((c) => c.input.checked).map((c) => c.id),
+    cameras: single ? [family.cameras[0].id] : cameras.filter((c) => c.input.checked).map((c) => c.id),
     pictures: choices.find((c) => c.input.checked)?.value,
   });
   return { parts, read };
@@ -57,7 +57,7 @@ function statusOf(member) {
 }
 
 function seesOf(member) {
-  const cameras = member.cameras.filter((id) => family.cameras.includes(id));
+  const cameras = member.cameras.filter((id) => family.cameras.some((c) => c.id === id));
   if (!cameras.length) return "Sees nothing right now. Press Change to share a camera.";
   const where = family.cameras.length > 1 ? ` on ${cameras.map(cameraLabel).join(" and ")}` : "";
   return `Sees possible obstructions${where}, ${member.pictures ? "with" : "without"} pictures.`;

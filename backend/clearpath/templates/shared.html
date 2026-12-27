@@ -2,7 +2,16 @@
 <section id="loading"><p class="hint">Loading…</p></section>
 
 {own}
+<section id="homes" hidden>
+  <h1 tabindex="-1" id="homes-title"></h1>
+  <ul id="homes-list" class="rows"></ul>
+  <div class="actions"><button type="button" id="check-homes" class="secondary">Check for updates</button></div>
+  <p class="hint">Homes that need a look come first. To add another home, open the invitation you got for it in this browser.</p>
+  <form method="post" action="/shared/sign-out"><button class="link">Sign out of all homes on this device</button></form>
+</section>
+
 <section id="home" hidden>
+  <button type="button" id="all-homes" class="link" hidden>All homes</button>
   <h1 tabindex="-1" id="title"></h1>
   <p id="whose"></p>
   <div id="findings"></div>
@@ -23,11 +32,11 @@
     <h2>Email alerts</h2>
     <div class="card" id="alerts"></div>
   </div>
-  <ul class="rows"><li><a class="row" href="/shared/notifications"><span><strong>Phone and reminders</strong>Notifications, bedtime check and weekly summary</span></a></li></ul>
+  <ul class="rows"><li><a class="row" id="phone-link" href="/shared/notifications"><span><strong>Phone and reminders</strong>Notifications, bedtime check and weekly summary</span></a></li></ul>
   <details>
     <summary>Sign out or leave</summary>
     <h3>Sign out of this device</h3>
-    <p>To sign in again you'll need a new link, or a code from another device where you're signed in.</p>
+    <p id="sign-out-text"></p>
     <form method="post" action="/shared/sign-out"><button class="secondary">Sign out</button></form>
     <h3 class="later">Stop helping</h3>
     <p id="leave-text"></p>

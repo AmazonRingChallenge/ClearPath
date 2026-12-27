@@ -1,6 +1,7 @@
 <p id="message" role="alert" hidden></p>
 
-<section id="loading"><p class="hint">Loading your pictures…</p></section>
+<section id="loading"><p class="hint">Loading your pictures…</p>
+<div class="bone medium loading"></div><div class="bone medium loading"></div></section>
 
 <section id="pick" hidden>
   <h1 tabindex="-1" id="pick-title">Choose a clear picture</h1>
@@ -8,7 +9,7 @@
   ClearPath will compare new pictures with this one.</p>
   <div id="cameras"></div>
   <div id="no-pictures" class="note" hidden>
-    There are no pictures yet. Walk past your camera once, then check again in a few minutes.
+    There are no pictures yet. Walk past your camera once and keep this page open. The picture shows up here by itself within a few minutes.
   </div>
   <details>
     <summary>None of these show the route clearly</summary>
@@ -30,14 +31,17 @@
   <div class="stage" id="stage">
     <img id="draw-image" alt="Picture from your camera" draggable="false">
     <div class="band" id="band"><span>Ring's label covers this part</span></div>
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polygon id="shape"/></svg>
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><g id="others"></g><polygon id="shape"/></svg>
     <div id="handles"></div>
   </div>
+  <p class="hint" id="others-hint" hidden>Dashed lines show the routes you already have.</p>
   <p class="hint" id="keys-hint">With a keyboard: press Tab to reach a corner, then use the arrow keys to move it.</p>
   <div class="actions">
     <button id="remove-corner" class="secondary" disabled>Remove selected corner</button>
     <button id="reset" class="secondary">Start over</button>
   </div>
+  <label class="field" id="route-name-field" hidden>Name of this route
+    <input type="text" id="route-name" maxlength="40" autocomplete="off" placeholder="For example, Bed to bathroom"></label>
   <label class="check"><input type="checkbox" id="approve">
     <span>Nothing is on the route in this picture, and nobody is in it.</span></label>
   <div class="actions">
@@ -66,6 +70,13 @@
 </section>
 
 <section id="saved" hidden>
-  <h1 tabindex="-1">Walking route</h1>
+  <h1 tabindex="-1">Cameras and routes</h1>
   <div id="routes"></div>
+  <p class="hint">Is a camera missing? It appears here after it sees motion for the first time.</p>
+</section>
+
+<section id="route" hidden>
+  <button type="button" id="all-routes" class="link">All cameras and routes</button>
+  <h1 tabindex="-1" id="route-title"></h1>
+  <div id="one-route"></div>
 </section>

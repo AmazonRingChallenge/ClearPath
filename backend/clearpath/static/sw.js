@@ -23,6 +23,8 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const url = new URL(event.notification.data.url, self.location.origin);
   if (url.origin !== self.location.origin) return;
+  // A new address every time. Otherwise a page that's open already would only scroll, and stay out of date.
+  url.searchParams.set("from", Date.now());
   event.waitUntil(
     (async () => {
       const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

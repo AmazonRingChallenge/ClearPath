@@ -259,7 +259,13 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
                     "name": places.camera(camera),
                     "off": camera in off,
                     "pictures": sorted(pictures.get(camera, []), reverse=True),
-                    "routes": [_route(r, store.get_watch(account_id, camera, r.route_id)) for r in places.on(camera)],
+                    "routes": [
+                        {
+                            **_route(r, store.get_watch(account_id, camera, r.route_id)),
+                            "where": places.where(camera, r.route_id),  # "" when there is only one route
+                        }
+                        for r in places.on(camera)
+                    ],
                     "can_add_route": not full and len(places.on(camera)) < limits.routes_per_camera,
                 }
                 for camera in places.cameras
@@ -348,6 +354,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
             updated_at=now,
             also_clear=also_clear,
             name=name or current.name,
+            first_saved_at=current.first_saved_at or current.updated_at,
         )
         put_route(images, route)
         for used in {camera, *(r.camera for r in places.routes)}:
@@ -390,7 +397,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         others = [ms for ms in route.also_clear if ms != body.taken_ms]
         if body.taken_ms != route.taken_ms:
             others = [*others, body.taken_ms][-MAX_ALSO_CLEAR:]
-        route = replace(route, also_clear=others, updated_at=int(time.time()))
+        route = replace(route, also_clear=others, updated_at=int(time.time()), first_saved_at=route.first_saved_at or route.updated_at)
         put_route(images, route, dismissed_ms=body.taken_ms)
         log.info("another clear picture approved", extra={"account_id": account_id, "camera": camera})
         return _route(route, None)
@@ -403,7 +410,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         if body.taken_ms not in route.also_clear:
             raise HTTPException(404, "This picture was already removed.")
         others = [ms for ms in route.also_clear if ms != body.taken_ms]
-        route = replace(route, also_clear=others, updated_at=int(time.time()))
+        route = replace(route, also_clear=others, updated_at=int(time.time()), first_saved_at=route.first_saved_at or route.updated_at)
         put_route(images, route)
         log.info("clear picture removed", extra={"account_id": account_id, "camera": camera})
         return _route(route, None)

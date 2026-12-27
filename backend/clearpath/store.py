@@ -93,7 +93,10 @@ class WalkingRoute:
     also_clear: list[int] = field(default_factory=list)  # more approved pictures, for other light
     route_id: str = FIRST_ROUTE
     name: str = ""
-    created_ms: int = 0  # 0 for routes from before there could be several
+    created_ms: int = 0  # for their order; 0 for routes from before there could be several
+
+    # Epoch seconds. When watching began here, kept when the route changes. 0 if saved before this was recorded.
+    first_saved_at: int = 0
 
     @property
     def key(self) -> str:
@@ -838,6 +841,7 @@ class DynamoStore:
             route_id=item.get("route_id", FIRST_ROUTE),
             name=item.get("name", ""),
             created_ms=int(item.get("created_ms", 0)),
+            first_saved_at=int(item.get("first_saved_at", 0)),
         )
 
     def put_route(self, route: WalkingRoute) -> WalkingRoute | None:

@@ -8,6 +8,9 @@ Styles are in static/app.css, icons in static/icons.svg (`icon("bell")` here, `i
 
 The Settings page lists each page in SETTINGS that the app really has, so a new page (alerts,
 family, account) shows up there as soon as its address exists. Render it with active="settings".
+
+Colours, text size and simple view are each person's choice on that device (display.py). They are in
+a cookie, which ViewMiddleware reads, so render() applies them to every page without being told.
 """
 
 from __future__ import annotations
@@ -15,12 +18,14 @@ from __future__ import annotations
 import hashlib
 import html
 from collections.abc import Sequence
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.requests import cookie_parser
 from starlette.routing import Match
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -34,7 +39,7 @@ PAGE_HEADERS = {
     **PRIVATE,
     "Content-Security-Policy": (
         "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; "
-        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        "manifest-src 'self'; worker-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
     "Referrer-Policy": "no-referrer",
 }
@@ -72,8 +77,81 @@ SETTINGS = [
     Link("alerts", "/alerts", "Email alerts", "bell", "Who gets an email, and when"),
     Link("notifications", "/notifications", "Phone and reminders", "history", "Notifications, bedtime check, weekly summary, family turns"),
     Link("family", "/family", "Family", "family", "People who can help keep the route clear"),
+    Link("display", "/display", "Display", "display", "Text size, light or dark, and simple view"),
+    Link("install", "/install", "Put ClearPath on your phone", "phone", "Open it from your home screen, like any app"),
     Link("delete", "/account/delete", "Delete account", "account", "Remove ClearPath and everything it has saved"),
 ]
+
+
+# ── How this device shows ClearPath ────────────────────────────────────────
+
+VIEW_COOKIE = "clearpath-view"
+SETUP_COOKIE = "clearpath-setup"  # there while someone goes through guided setup (setup.py)
+THEMES, TEXT_SIZES, LAYOUTS = ("dark", "light"), ("normal", "large", "largest"), ("full", "simple")
+THEME_COLORS = {"dark": "#141517", "light": "#f0f1f3"}
+
+
+@dataclass(frozen=True)
+class View:
+    theme: str = THEMES[0]
+    text: str = TEXT_SIZES[0]
+    layout: str = LAYOUTS[0]
+    in_setup: bool = False
+    path: str = ""
+
+    @property
+    def cookie(self) -> str:
+        return f"{self.theme}.{self.text}.{self.layout}"
+
+
+def read_view(cookie: str) -> View:
+    """Anything unknown, such as a choice from an older version, falls back to the usual look."""
+    parts = [*cookie.split("."), "", "", ""]
+    chosen = [part if part in known else known[0] for part, known in zip(parts, (THEMES, TEXT_SIZES, LAYOUTS))]
+    return View(*chosen)
+
+
+_view: ContextVar[View] = ContextVar("view", default=View())
+
+
+def current_view() -> View:
+    return _view.get()
+
+
+class ViewMiddleware:
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            header = "; ".join(v.decode("latin-1") for k, v in scope["headers"] if k == b"cookie")
+            cookies = cookie_parser(header)
+            view = read_view(cookies.get(VIEW_COOKIE, ""))
+            _view.set(replace(view, in_setup=SETUP_COOKIE in cookies, path=scope["path"]))
+        await self.app(scope, receive, send)
+
+
+# ── Guided setup ───────────────────────────────────────────────────────────
+
+SETUP_STEPS = ("Choose a picture", "Draw your route", "Turn on alerts")
+# Setup uses the real pages, with a bar above them. setup.js moves it from step 1 to 2 on /routes.
+SETUP_PAGES = {"/routes": 1, "/alerts": 3, "/notifications": 3}
+
+
+def _setup_bar(step: int) -> str:
+    names = [" class=done" if i < step else " class=now aria-current=step" if i == step else "" for i in (1, 2, 3)]
+    items = "".join(f"<li{state}>{name}</li>" for state, name in zip(names, SETUP_STEPS))
+    return f"""<div class="setup" id="setup">
+<div class="setup-top"><p id="setup-step">Step {step} of {len(SETUP_STEPS)}</p><a href="/">Finish later</a></div>
+<ol>{items}</ol></div>"""
+
+
+_SETUP_NEXT = """<div class="card attention" id="setup-next" hidden><h2>Your route is saved</h2>
+<p>One step left: choose how ClearPath tells you when something may be in the way.</p>
+<div class="actions"><a class="button" href="/alerts">Go to alerts</a></div></div>"""
+_SETUP_END = """<section class="card"><h2>Finish setup</h2>
+<p>You can change your alerts at any time in Settings.</p>
+<div class="actions"><a class="button secondary" href="/setup/done">Finish</a></div></section>"""
 
 
 def icon(name: str) -> str:
@@ -100,33 +178,50 @@ def render(
     nav: Sequence[Link] = (),
     scripts: Sequence[str] = (),
     status: int = 200,
+    wide: bool = False,
 ) -> HTMLResponse:
     """`body` is trusted HTML: escape anything that came from a person or from Ring.
-    Pass nav=NAV on the resident's pages. Without it there is only the ClearPath name at the top."""
+    Pass nav=NAV on the resident's pages. Without it there is only the ClearPath name at the top.
+    `wide` is for pages whose content uses <div class="columns"> on a computer."""
+    view = current_view()
+    before = after = way_back = ""
+    if nav and view.in_setup and (step := SETUP_PAGES.get(view.path)):
+        nav = ()  # nothing to wander off to; "Finish later" is the way out
+        before = _setup_bar(step) + (_SETUP_NEXT if step < 3 else "")
+        after = _SETUP_END if step == 3 else ""
+        scripts = ("setup.js", *scripts)
+    elif nav and view.layout == "simple":
+        nav = ()
+        way_back = "" if active == "home" else f'<a class="button secondary" href="/">{icon("home")}Home</a>'
+    classes = " ".join(name for name, on in (("has-tabs", nav), ("wide", wide)) if on)
     script_tags = "".join(f'<script type="module" src="/static/{name}?v={_VERSION}"></script>' for name in ("effects.js", *scripts))
     page = f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{view.theme}" data-text="{view.text}" data-layout="{view.layout}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#141517">
+<meta name="theme-color" content="{THEME_COLORS[view.theme]}">
 <title>{html.escape(title)} · ClearPath</title>
 <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/touch-icon.png">
 <link rel="stylesheet" href="/static/app.css?v={_VERSION}">
 {script_tags}
 </head>
-<body{' class="has-tabs"' if nav else ""}>
+<body{f' class="{classes}"' if classes else ""}>
 <a class="skip" href="#main">Skip to the page</a>
 <header class="top">
 <a href="/" class="brand"><img src="/static/logo.svg" alt="ClearPath" width="164" height="44"></a>
-{_nav(nav, active) if nav else ""}
+{_nav(nav, active) if nav else way_back}
 </header>
 <main id="main">
 {'<noscript><p class="note">This page needs JavaScript. Please turn it on and reload.</p></noscript>' if scripts else ""}
+{before}
 {body}
+{after}
 </main>
-<footer>ClearPath is not a medical device and does not prevent falls. It points out possible obstructions so they can be checked.</footer>
+<footer>ClearPath is not a medical device and does not prevent falls. It points out possible obstructions so they can be checked.
+<br><a href="/display">Text size and display</a></footer>
 </body>
 </html>"""
     return HTMLResponse(page, status_code=status, headers=PAGE_HEADERS)
@@ -136,7 +231,7 @@ def signed_out() -> HTMLResponse:
     return render("Sign in", load("signed-out.html"), status=401)
 
 
-def _exists(request: Request, path: str) -> bool:
+def page_exists(request: Request, path: str) -> bool:
     scope = {**request.scope, "method": "GET", "path": path, "raw_path": path.encode()}
     return any(route.matches(scope)[0] is Match.FULL for route in request.app.routes)
 
@@ -146,6 +241,6 @@ def settings_list(request: Request) -> str:
         f'<li><a class="row" href="{link.href}">{icon(link.icon)}<span><strong>{link.label}</strong>{link.text}</span>'
         f"{icon('next')}</a></li>"
         for link in SETTINGS
-        if _exists(request, link.href)
+        if page_exists(request, link.href)
     )
     return f'<ul class="rows">{rows}</ul>' if rows else ""

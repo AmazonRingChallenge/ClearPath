@@ -59,6 +59,13 @@ export function say(text, kind = "bad") {
   if (text) el.scrollIntoView({ block: "nearest" });
 }
 
+/** Changes the page with a soft fade, where the browser can. */
+export function swap(change) {
+  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return change();
+  // Rejected when another change follows at once, or the tab is hidden. The change itself still happens.
+  document.startViewTransition(change).ready.catch(() => {});
+}
+
 // ── Dates ────────────────────────────────────────────────────────────────
 
 const midnight = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -92,7 +99,13 @@ export const svgPoints = (points) => points.map(([x, y]) => `${x * 100},${y * 10
 
 /** A camera picture with the route and a yellow box drawn on it, if given. */
 export function stage({ src, alt, route = null, box = null, onerror = null }) {
-  const el = element("div", { className: "stage" }, element("img", { alt, src, onerror }));
+  const el = element("div", { className: "stage loading" });
+  const done = () => el.classList.remove("loading");
+  const failed = (event) => {
+    done();
+    onerror?.(event);
+  };
+  el.append(element("img", { alt, src, draggable: false, onload: done, onerror: failed }));
   if (route) {
     const svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("viewBox", "0 0 100 100");
