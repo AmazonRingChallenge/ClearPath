@@ -70,7 +70,7 @@ NAV = [
 # The Settings page, in order. A page that doesn't exist yet isn't shown.
 SETTINGS = [
     Link("alerts", "/alerts", "Email alerts", "bell", "Who gets an email, and when"),
-    Link("notifications", "/notifications", "Phone and reminders", "phone", "Notifications, bedtime check, weekly summary, family turns"),
+    Link("notifications", "/notifications", "Phone and reminders", "history", "Notifications, bedtime check, weekly summary, family turns"),
     Link("family", "/family", "Family", "family", "People who can help keep the route clear"),
     Link("delete", "/account/delete", "Delete account", "account", "Remove ClearPath and everything it has saved"),
 ]

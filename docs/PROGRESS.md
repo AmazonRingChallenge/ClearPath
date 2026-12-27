@@ -69,6 +69,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Email alerts with a daily or weekly limit, sign-in with an emailed code | Built and tested, not yet on staging |
 | Family access: invite by link, choose what each person sees, remove at any time | Built and tested, not yet on staging |
 | Tasks: say who is taking care of a possible obstruction, or mark it as moved | Built and tested, not yet on staging |
+| Phone notifications, bedtime check, weekly summary, family told one at a time, sign-in codes for another device | Built and tested, not yet on staging or a real phone |
 
 ## Ring developer app
 
@@ -92,6 +93,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-27 | Phone notifications, bedtime check, weekly summary and family turns built. |
 | 2026-12-27 | Jason's ClearPath logo, redrawn as a vector in the app's orange, added to the pages, browser tab, phone home-screen icon and emails. |
 | 2026-12-26 | New look, home page and history built, then changed to a dark smart-home style with hover and press effects. |
 | 2026-12-26 | Account deletion inside ClearPath built. |

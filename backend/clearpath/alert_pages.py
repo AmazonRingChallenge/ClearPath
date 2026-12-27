@@ -108,6 +108,7 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
             "<h1>Email alerts</h1>"
             "<p>ClearPath can email you when it sees a possible obstruction: something new that has stayed in the "
             "same spot on your walking route. The email has a link to the picture, not the picture itself.</p>"
+            '<p>Would you rather hear on your phone? <a href="/notifications">Turn on phone notifications</a>.</p>'
         )
         body = intro
         waiting = settings and settings.code and settings.code_for == "address" and settings.code_until > time.time()

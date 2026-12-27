@@ -214,7 +214,7 @@ legend { margin-bottom: .5rem; padding: 0; font-weight: 600; }
 
 /* ── Family ── */
 .field .hint { display: block; margin-top: .375rem; font-weight: 500; }
-.choice .hint { display: block; font-weight: 500; }
+:is(.choice, .check) .hint { display: block; font-weight: 500; }
 h3.later { margin-top: 1.5rem; }
 :is(.card, .hero) h2 { margin-top: .75rem; }
 .card form > h2:first-child { margin-top: 0; }

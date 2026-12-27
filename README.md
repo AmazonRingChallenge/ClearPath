@@ -135,6 +135,24 @@ How it behaves:
 
 In the SES sandbox, only addresses verified in the SES console can receive email, up to 200 a day. Sending to anyone else needs [production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html).
 
+### Phone notifications and reminders
+
+`/notifications` (and `/shared/notifications` for family) lets each person choose what they get. All of it is off until they turn it on:
+
+| What | When | How |
+|---|---|---|
+| Possible obstruction | At most once a day, never between 9 PM and 8 AM where they live | Notification (email alerts are separate) |
+| Bedtime check | Once a day, at a time they choose from 7 to 10:30 PM | Notification |
+| Weekly summary | Sunday evening | Email if they confirmed an address, otherwise a notification |
+
+- **Limits.** Ring's design guide says at most one routine email or text a day, with control over each type. The weekly summary and an alert never go to the same inbox on the same day; the later one waits.
+- **Family turns.** The resident can have family told one at a time, 2, 4 or 8 hours apart, in an order they choose (`turns.py`). It stops when someone says they'll take care of it. Nights don't count. People who haven't turned on alerts are skipped.
+- **Wording.** No message says a route is safe or clear. The bedtime check says what the newest usable picture showed, and says so when there is no picture from the last 6 hours. Family isn't told when that picture was taken, because it shows when someone was up.
+- **Sending** (`push.py`) uses Web Push, so there is no app store, account or cost per message. Apple, Google, Mozilla and Microsoft deliver the messages but can't read them. Our signing key is made on first use and kept in the table (`APP / PUSH_KEY`). If it's ever lost, everyone has to turn notifications on again.
+- **iPhones** only allow this for a site added to the Home Screen (iOS 16.4 or later). That copy may not share Safari's sign-in, so `/device-code` shows a code that works once, for 10 minutes, and `/code` accepts it.
+
+**The timer.** An EventBridge schedule runs the Worker Lambda every 15 minutes with this exact input: `{"clearpath": "reminders"}`. Without it, alerts still go out when a picture is checked, but there is no bedtime check, weekly summary or next turn, and an alert found at night waits for the next picture. `CLEARPATH_BASE_URL` must be set on the Api and Worker Lambdas; without it, notifications are off.
+
 ### Account deletion
 
 Ring requires deletion inside the app that covers every copy, a confirmation for the user, and an audit log of requests ([content policy 4.1.3](https://developer.amazon.com/docs/ring/content-policy.html)). There are two ways in, and both run `deletion.py`:
