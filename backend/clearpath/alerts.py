@@ -28,6 +28,7 @@ from .family import pack
 from .places import Places
 from .sessions import join_token
 from .store import RESIDENT_ID, AlertSettings, Member, RouteWatch, Store, WatchedThing
+from .things import looks_like, title
 from .turns import Turns, local, wants_email
 
 log = logging.getLogger(__name__)
@@ -63,11 +64,21 @@ def roughly(ms: int) -> str:
     return f"about {round(minutes / (24 * 60))} days"
 
 
+def _subject(things: list[WatchedThing], where: str) -> str:
+    return title(things[0].name if len(things) == 1 else None).replace("obstruction", f"obstruction {where}", 1)
+
+
+def _unsure(things: list[WatchedThing]) -> str:
+    named = len(things) == 1 and things[0].name
+    return "ClearPath can be wrong about that." if named else "ClearPath can't tell what it is."
+
+
 def obstruction_email(settings: AlertSettings, things: list[WatchedThing], base_url: str, where: str = "") -> Email:
     # Durations rather than times of day, because we don't know the resident's time zone.
     longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
         found = f"Something new has been in the same spot on your walking route for {longest}."
+        found += f" {looks_like(things[0].name)}" if things[0].name else ""
     else:
         found = f"{len(things)} new things are on your walking route. The first has been there for {longest}."
     if where:
@@ -75,11 +86,11 @@ def obstruction_email(settings: AlertSettings, things: list[WatchedThing], base_
     stop = email_link(base_url, "/alerts/unsubscribe", settings)
     return compose(
         settings.email or "",
-        "Possible obstruction on your walking route",
-        [found, "ClearPath can't tell what it is. Have a look at the picture, with the spot marked, to see if it needs moving."],
+        _subject(things, "on your walking route"),
+        [found, f"{_unsure(things)} Have a look at the picture, with the spot marked, to see if it needs moving."],
         button=("See the picture", email_link(base_url, "/alerts/open", settings)),
         after_button=[
-            "If nothing is in the way, open Route in ClearPath to say so.",
+            "If nothing is in the way, press \"This was wrong\" in ClearPath, so it can learn.",
             "The picture isn't in this email because it shows the inside of your home.",
         ],
         footer=[f"{FREQUENCIES[settings.every_days]}.", ("Get fewer of these emails, or none", stop)],
@@ -102,6 +113,7 @@ def family_email(
     longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
         found = f"Something new has been in the same spot on {member.home_name}'s walking route for {longest}."
+        found += f" {looks_like(things[0].name)}" if things[0].name else ""
     else:
         found = f"{len(things)} new things are on {member.home_name}'s walking route. The first has been there for {longest}."
     if where:
@@ -111,8 +123,8 @@ def family_email(
     stop = family_link(base_url, "/shared/alerts/stop", member)
     return compose(
         member.email or "",
-        f"Possible obstruction at {member.home_name}'s home",
-        [found, "ClearPath can't tell what it is. Open ClearPath to say you'll take care of it, so others know."],
+        _subject(things, f"at {member.home_name}'s home"),
+        [found, f"{_unsure(things)} Open ClearPath to say you'll take care of it, so others know."],
         button=("Open ClearPath", f"{base_url}/shared"),
         after_button=["Open this on a device where you're signed in to ClearPath."],
         footer=[f"{FREQUENCIES[member.alert_days]}.", ("Stop these emails", stop)],

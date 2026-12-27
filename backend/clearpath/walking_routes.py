@@ -37,6 +37,7 @@ from .pages import NAV, PRIVATE, load, render, signed_out
 from .places import DEFAULT_ROUTE, Places, forget_route
 from .sessions import Session, current_session, renew, session_required, sign_out
 from .store import FIRST_ROUTE, Camera, RouteWatch, Store, WalkingRoute
+from .things import phrase
 
 log = logging.getLogger(__name__)
 
@@ -130,10 +131,12 @@ def _status(route: WalkingRoute, watch: RouteWatch | None) -> dict | None:
                 "first_ms": t.first_ms,
                 "seen_ms": t.seen_ms,
                 "sightings": t.sightings,
+                "name": t.name,
+                "phrase": phrase(t.name),
             }
             for t in flagged
         ],
-        "watching": len(watch.things) - len(flagged),
+        "watching": sum(not t.flagged_ms and not t.quiet for t in watch.things),
     }
 
 

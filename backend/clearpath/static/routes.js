@@ -3,7 +3,9 @@
 // With more routes or cameras it opens on a list of them.
 // Corners are kept as shares of the picture's width and height (0 to 1).
 import { $, api, button, element, icon, imageUrl, say, send, sentence, stage, svgPoints, tag, when } from "./app.js";
+import { wrong } from "./mistake.js";
 import { routeState } from "./route-state.js";
+import { obstruction } from "./tasks.js";
 
 const TOP_BAND = 0.12; // Ring's watermark; the server uses the same limit
 const MAX_CORNERS = 20;
@@ -321,17 +323,13 @@ async function save() {
 // Approving a blocked picture makes ClearPath blind to whatever is in it, so this asks what the
 // resident sees, and the easy answer changes nothing.
 
-function showClear(camera, route, takenMs, box = null) {
+function showClear(camera, route, takenMs) {
   const goBack = () => showSaved(camera.id, route.id);
-  $("clear-text").textContent = box
-    ? "Look at the floor inside the yellow box. Furniture that has shifted onto the route counts too."
-    : "Look at the floor inside the green shape. Furniture that has shifted onto the route counts too.";
   $("clear-picture").replaceChildren(
     stage({
       src: imageUrl("picture", camera.id, takenMs),
       alt: "Picture from your camera with the walking route marked in green",
       route: route.points,
-      box,
       onerror: () => {
         $("clear-question").hidden = $("clear-confirm").hidden = true;
         say("This picture is no longer available. Please choose another one.");
@@ -343,12 +341,7 @@ function showClear(camera, route, takenMs, box = null) {
   $("clear-cancel").onclick = goBack;
   $("clear-yes").onclick = () => {
     goBack();
-    say(
-      box
-        ? "Thanks. ClearPath will keep showing it until the route is clear again."
-        : "Thanks. That picture won't be used. Choose one with nothing on the route.",
-      "",
-    );
+    say("Thanks. That picture won't be used. Choose one with nothing on the route.", "");
   };
   $("clear-no").onclick = () => {
     $("clear-question").hidden = true;
@@ -386,17 +379,20 @@ function foundCard(camera, route, found) {
     src: imageUrl("picture", camera.id, found.seen_ms),
     alt: "Newest picture of the possible obstruction, with a yellow box around it",
     box: found.box,
-    onerror: () => [picture, wrong].forEach((el) => el.remove()), // deleted after 7 days
+    onerror: () => picture.remove(), // deleted after 7 days
   });
-  const wrong = button("Is this a mistake?", () => showClear(camera, route, found.seen_ms, found.box), "link");
+  const reload = async () => {
+    await load();
+    showSaved(camera.id, route.id);
+  };
   return element(
     "div",
     { className: "card" },
-    tag("Possible obstruction", "alert", "attention"),
+    tag(obstruction(found), "alert", "attention"),
     picture,
     element("p", {}, `Here since ${when(found.first_ms)}. Last seen ${when(found.seen_ms)}.`),
     element("p", { className: "note" }, "Moved it? There's nothing to press. This goes away when your camera next sees the route clear."),
-    wrong,
+    wrong(found, reload),
   );
 }
 

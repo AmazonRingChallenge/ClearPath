@@ -15,6 +15,7 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / TASK#<finding id>  who is handling a possible obstruction (TTL)
   ACCOUNT#<ring_account_id> / INVITES#<day>      invitations emailed that day, to limit them (TTL)
   ACCOUNT#<ring_account_id> / FINDING#<id>       a possible obstruction, for the history page (TTL)
+  ACCOUNT#<ring_account_id> / LESSON#<id>        a mistake the resident pointed out (learning.py)
   ACCOUNT#<ring_account_id> / NOTIFY#<person>    which notifications they chose, and what they were told
   ACCOUNT#<ring_account_id> / DEVICE#<person>#<hash>   a phone or computer that gets them
   ACCOUNT#<ring_account_id> / CODE#<hash>        points to a CODE item, so deleting the account finds it (TTL)
@@ -123,6 +124,10 @@ class WatchedThing:
     sightings: int = 1
     covered: int = 0  # pictures in a row where something was in front of it
     flagged_ms: int = 0  # when it became a possible obstruction; 0 if it isn't one
+    name: str | None = None  # one of things.THINGS, if ClearPath is sure enough
+    look: str = ""  # what the spot looks like, to recognise it later (naming.py)
+    looks: int = 0  # how many pictures it was named from
+    quiet: str | None = None  # the lesson that says not to point this out
 
 
 @dataclass
@@ -196,10 +201,26 @@ class Finding:
     ended: str | None = None  # cleared: a picture showed the route clear. dismissed: the resident
     # said nothing was there. restarted: the route or its approved pictures changed. removed: the route was removed.
     route_id: str = FIRST_ROUTE
+    name: str | None = None  # as in WatchedThing
+    look: str = ""
 
     @property
     def expires_at(self) -> int:
         return (self.ended_ms or self.seen_ms) // 1000 + FINDING_DAYS * 24 * 60 * 60
+
+
+@dataclass(frozen=True)
+class Lesson:
+    """Something the resident told ClearPath about a finding (see learning.py). Holds no picture."""
+
+    account_id: str
+    id: str
+    kind: str  # nothing, belongs, name or habit
+    at_ms: int
+    camera: str = ""
+    box: list[float] = field(default_factory=list)  # as in WatchedThing
+    look: str = ""
+    name: str | None = None  # what it was called; for the kind "name", what it's really called
 
 
 @dataclass
@@ -286,6 +307,10 @@ def _route_order(route: WalkingRoute) -> tuple[int, str]:
     return route.created_ms, route.key
 
 
+def _lesson_order(lesson: Lesson) -> tuple[int, str]:
+    return -lesson.at_ms, lesson.id
+
+
 def _member_order(member: Member) -> tuple[int, str]:
     return member.created_at, member.member_id
 
@@ -319,6 +344,10 @@ class Store(Protocol):
     def end_finding(self, account_id: str, finding_id: str, ended_ms: int, ended: str) -> bool: ...  # False if it had
     def get_finding(self, account_id: str, finding_id: str) -> Finding | None: ...
     def list_findings(self, account_id: str) -> list[Finding]: ...  # newest first
+    def change_finding(self, account_id: str, finding_id: str, **changes) -> Finding | None: ...  # name or ended
+    def put_lesson(self, lesson: Lesson) -> None: ...
+    def list_lessons(self, account_id: str) -> list[Lesson]: ...  # newest first
+    def delete_lesson(self, account_id: str, lesson_id: str) -> None: ...
     def add_member(self, member: Member) -> None: ...
     def get_member(self, account_id: str, member_id: str) -> Member | None: ...
     def list_members(self, account_id: str) -> list[Member]: ...
@@ -368,6 +397,7 @@ class MemoryStore:
         self.invite_emails: dict[tuple[str, str], int] = {}
         self.deletions: dict[str, Deletion] = {}
         self.findings: dict[tuple[str, str], Finding] = {}
+        self.lessons: dict[tuple[str, str], Lesson] = {}
         self.notify: dict[tuple[str, str], NotifySettings] = {}
         self.devices: dict[tuple[str, str, str], Device] = {}
         self.sign_in_codes: dict[str, tuple[list[tuple[str, str]], float]] = {}
@@ -472,7 +502,7 @@ class MemoryStore:
 
     def get_watch(self, account_id: str, camera: str, route_id: str = FIRST_ROUTE) -> RouteWatch | None:
         with self._lock:
-            return self.watches.get((account_id, route_key(camera, route_id)))
+            return copy.deepcopy(self.watches.get((account_id, route_key(camera, route_id))))
 
     def put_watch(self, watch: RouteWatch, expected_version: int) -> bool:
         with self._lock:
@@ -517,6 +547,26 @@ class MemoryStore:
         with self._lock:
             found = [f for (owner, _), f in self.findings.items() if owner == account_id and f.expires_at > time.time()]
         return sorted(found, key=lambda f: f.id, reverse=True)
+
+    def change_finding(self, account_id: str, finding_id: str, **changes) -> Finding | None:
+        with self._lock:
+            current = self.findings.get((account_id, finding_id))
+            if current is None:
+                return None
+            self.findings[account_id, finding_id] = replace(current, **changes)
+            return self.findings[account_id, finding_id]
+
+    def put_lesson(self, lesson: Lesson) -> None:
+        with self._lock:
+            self.lessons[lesson.account_id, lesson.id] = lesson
+
+    def list_lessons(self, account_id: str) -> list[Lesson]:
+        with self._lock:
+            return sorted((x for (a, _), x in self.lessons.items() if a == account_id), key=_lesson_order)
+
+    def delete_lesson(self, account_id: str, lesson_id: str) -> None:
+        with self._lock:
+            self.lessons.pop((account_id, lesson_id), None)
 
     def add_member(self, member: Member) -> None:
         with self._lock:
@@ -658,6 +708,7 @@ class MemoryStore:
             self.tasks = {k: v for k, v in self.tasks.items() if k[0] != account_id}
             self.invite_emails = {k: v for k, v in self.invite_emails.items() if k[0] != account_id}
             self.findings = {k: v for k, v in self.findings.items() if k[0] != account_id}
+            self.lessons = {k: v for k, v in self.lessons.items() if k[0] != account_id}
 
     def unlink(self, account_id: str) -> TokenRecord | None:
         with self._lock:
@@ -970,6 +1021,8 @@ class DynamoStore:
             box=json.loads(item["box"]),
             ended=item["ended"],
             route_id=item.get("route_id", FIRST_ROUTE),
+            name=item.get("name"),
+            look=item.get("look", ""),
             **times,
         )
 
@@ -990,6 +1043,39 @@ class DynamoStore:
                 break
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
         return [f for f in findings if f.expires_at > time.time()]
+
+    def change_finding(self, account_id: str, finding_id: str, **changes) -> Finding | None:
+        try:
+            item = self.table.update_item(
+                Key={"PK": _pk(account_id), "SK": f"FINDING#{finding_id}"},
+                UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in changes),
+                ExpressionAttributeNames={f"#{k}": k for k in changes},
+                ExpressionAttributeValues={f":{k}": v for k, v in changes.items()},
+                ConditionExpression=self._Attr("PK").exists(),  # never bring back deleted data
+                ReturnValues="ALL_NEW",
+            )["Attributes"]
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return None
+            raise
+        return self._to_finding(item)
+
+    def put_lesson(self, lesson: Lesson) -> None:
+        item = {**asdict(lesson), "box": json.dumps(lesson.box)}
+        self.table.put_item(Item={"PK": _pk(lesson.account_id), "SK": f"LESSON#{lesson.id}", **item})
+
+    def list_lessons(self, account_id: str) -> list[Lesson]:
+        items = self._query(account_id, "LESSON#")
+        lessons = [
+            Lesson(
+                i["account_id"], i["id"], i["kind"], int(i["at_ms"]), i["camera"], json.loads(i["box"]), i["look"], i["name"]
+            )
+            for i in items
+        ]
+        return sorted(lessons, key=_lesson_order)
+
+    def delete_lesson(self, account_id: str, lesson_id: str) -> None:
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"LESSON#{lesson_id}"})
 
     def _query(self, account_id: str, prefix: str) -> list[dict]:
         condition = self._Key("PK").eq(_pk(account_id)) & self._Key("SK").begins_with(prefix)

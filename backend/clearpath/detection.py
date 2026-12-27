@@ -1,7 +1,7 @@
 """Finding what is new on a walking route, by comparing two pictures.
 
-Everything runs here with numpy: no picture leaves the account, nothing is learned
-from pictures, and nothing looks for people or faces. A person in the picture is just
+Everything runs here with numpy: no picture leaves the account, nothing is trained
+on pictures, and nothing looks for people or faces. A person in the picture is just
 something new; obstructions.py tells people from things by whether they stay put.
 
 The camera's light changes all day (a door opens, the floor shines, the sun moves), so

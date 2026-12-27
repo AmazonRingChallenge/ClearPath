@@ -20,6 +20,7 @@ from .places import Places
 from .sessions import Session, current_session, renew, session_required
 from .setup import leave_setup
 from .store import FINDING_DAYS, Store
+from .things import phrase
 
 
 def create_router(store: Store) -> APIRouter:
@@ -79,6 +80,8 @@ def create_router(store: Store) -> APIRouter:
                     "seen_ms": f.seen_ms,
                     "ended_ms": f.ended_ms or None,
                     "ended": f.ended,
+                    "name": f.name,
+                    "phrase": phrase(f.name),
                 }
                 for f in store.list_findings(account_id)
             ]
@@ -95,6 +98,7 @@ def create_router(store: Store) -> APIRouter:
             [store.get_watch(account_id, r.camera, r.route_id) for r in routes],
             sorted(store.list_cameras(account_id), key=lambda c: c.camera),
             store.list_findings(account_id),
+            store.list_lessons(account_id),
             sorted(store.list_tasks(account_id), key=lambda t: t.finding_id),
             [(m.member_id, m.name, bool(m.joined_at)) for m in store.list_members(account_id)],
         ]

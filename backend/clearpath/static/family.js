@@ -23,7 +23,7 @@ function accessFields(member) {
   const single = family.cameras.length === 1;
   const choices = [
     [true, "With pictures", "They see the newest picture of each possible obstruction. Anyone in view at that moment is in the picture too."],
-    [false, "Without pictures", "They only see that something may be in the way, and since when."],
+    [false, "Without pictures", "They only see that something may be in the way, what it looks like (\"a laundry basket\"), and since when."],
   ].map(([value, title, hint]) => {
     const input = element("input", { type: "radio", name: "pictures", required: true, checked: member ? member.pictures === value : false });
     const text = element("span", {}, element("strong", {}, title), element("span", { className: "hint" }, hint));

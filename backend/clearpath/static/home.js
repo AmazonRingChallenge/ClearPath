@@ -4,8 +4,9 @@ import { celebrate, justCleared } from "./celebrate.js";
 import { clearPicture, compare } from "./compare.js";
 import { addDays, daysBetween, dayState, quietSince } from "./days.js";
 import { live } from "./live.js";
+import { wrong } from "./mistake.js";
 import { routeState } from "./route-state.js";
-import { taskTag, taskText } from "./tasks.js";
+import { obstruction, taskTag, taskText } from "./tasks.js";
 
 const SCENES = { clear: "clear", attention: "attention", problem: "waiting", setup: "waiting", waiting: "waiting" };
 const SIMPLE = document.documentElement.dataset.layout === "simple";
@@ -63,13 +64,15 @@ function attentionCard(camera, route, found, family) {
   return element(
     "section",
     { className: "card" },
-    task ? taskTag(task) : tag("Possible obstruction", "alert", "attention"),
+    task ? taskTag(task) : tag(obstruction(found), "alert", "attention"),
+    ...(task && found.name ? [element("h3", {}, obstruction(found))] : []),
     ...(route.where ? [element("h3", {}, route.where)] : []),
     picture,
     hint,
     element("p", {}, `Here since ${when(found.first_ms)}. Last seen ${when(found.seen_ms)}.`),
     ...whatNow(found, family),
     element("div", { className: "actions" }, link("Open the route", routeLink(camera, route), "secondary")),
+    wrong(found, refresh),
   );
 }
 
@@ -105,6 +108,26 @@ function overall(states) {
   return { ...state, text: `${route.where}. ${state.text}` };
 }
 
+/** Something that keeps turning up, and what might help. */
+function tip({ id, title, text, link: more }) {
+  const hide = button("Not now", async () => {
+    try {
+      await send("POST", "/api/habits/hide", { id });
+      await refresh();
+    } catch (error) {
+      say(error.message);
+    }
+  }, "secondary");
+  return element(
+    "section",
+    { className: "card" },
+    tag("A tip for your home", "home"),
+    element("h2", {}, title),
+    element("p", {}, text),
+    element("div", { className: "actions" }, ...(more ? [link(more[1], more[0], "secondary")] : []), hide),
+  );
+}
+
 /** The days in a row without anything flagged, with the last seven as dots. */
 function streak(findings, sinceMs) {
   const since = quietSince(findings, sinceMs);
@@ -133,7 +156,7 @@ const ENDED = { cleared: "Cleared", dismissed: "Not an obstruction", restarted: 
 function recent(findings) {
   if (!findings.length) return [];
   const rows = findings.slice(0, 4).map((f) =>
-    row("/history", f.ended ? "check" : "alert", sentence(when(f.flagged_ms)), `${f.where ? `${f.where}. ` : ""}${f.ended ? `${ENDED[f.ended]} ${when(f.ended_ms)}` : "Still there"}`),
+    row("/history", f.ended ? "check" : "alert", sentence(when(f.flagged_ms)), `${f.where ? `${f.where}. ` : ""}${f.name ? `${sentence(f.name)}. ` : ""}${f.ended ? `${ENDED[f.ended]} ${when(f.ended_ms)}` : "Still there"}`),
   );
   return [element("h2", {}, "Recent history"), element("ul", { className: "rows" }, ...rows)];
 }
@@ -189,7 +212,12 @@ function put(content, title, cleared) {
 }
 
 async function show() {
-  const [{ cameras }, { findings, since_ms }, family] = await Promise.all([api("/api/cameras"), api("/api/history"), api("/api/tasks")]);
+  const [{ cameras }, { findings, since_ms }, family, { habits }] = await Promise.all([
+    api("/api/cameras"),
+    api("/api/history"),
+    api("/api/tasks"),
+    api("/api/habits"),
+  ]);
   const places = cameras.flatMap((camera) => camera.routes.map((route) => ({ camera, route, state: routeState({ route }) })));
   const states = [...places].sort((a, b) => URGENCY.indexOf(a.state.kind) - URGENCY.indexOf(b.state.kind));
   const [first] = states;
@@ -226,7 +254,7 @@ async function show() {
     );
   }
   const quiet = states.every(({ state }) => state.kind === "clear") ? streak(findings, since_ms) : [];
-  const side = [...quiet, ...recent(findings)];
+  const side = [...quiet, ...habits.map(tip), ...recent(findings)];
   const columns = [element("div", {}, ...parts), ...(side.length ? [element("aside", {}, ...side)] : [])];
   put(element("div", { className: side.length ? "columns" : "" }, ...columns), state.title, cleared);
 }

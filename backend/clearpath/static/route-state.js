@@ -1,5 +1,5 @@
 // What ClearPath knows about a camera's route, in words. Used by the home and route pages.
-import { when } from "./app.js";
+import { sentence, when } from "./app.js";
 
 const DAY = 86_400_000;
 
@@ -37,7 +37,8 @@ export function routeState(camera) {
   const problem = status.problem ? PROBLEMS[status.problem] : null;
   const count = status.obstructions.length;
   if (count) {
-    const title = count === 1 ? "Something may be in the way" : `${count} things may be in the way`;
+    const what = status.obstructions[0].phrase;
+    const title = count === 1 ? `${what ? sentence(what) : "Something"} may be in the way` : `${count} things may be in the way`;
     return { kind: "attention", title, text: checked, problem };
   }
   if (problem) return { kind: "problem", title: problem.title, text: `${problem.text} ${checked}` };

@@ -96,6 +96,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-27 | Object names, "This was wrong" and habit tips built, on one branch with the other December features. |
 | 2026-12-27 | Phone notifications, bedtime check, weekly summary and family turns built. |
 | 2026-12-27 | Guided setup and the polish list built: two-column layout, before and after slider, home-screen app, calendar, streak, live updates, simple view, light mode and text size. |
 | 2026-12-27 | Several routes, cameras and homes built. Existing routes, pictures and history carry over unchanged. |

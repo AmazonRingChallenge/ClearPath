@@ -2,7 +2,7 @@
 // Someone who helps in several homes starts with a list of them.
 import { $, api, button, element, icon, say, send, sentence, stage, when } from "./app.js";
 import { showOnly } from "./sections.js";
-import { taskTag, taskText } from "./tasks.js";
+import { obstruction, taskTag, taskText } from "./tasks.js";
 
 let homes = []; // what /api/shared returned
 let home = null; // the one that is open
@@ -45,8 +45,9 @@ function findingCard(finding) {
   }
   if (task.state === "handling" && task.yours) actions.append(button("I can't after all", act(finding, "release", "No problem. Others can take care of it."), "secondary"));
   card.append(
-    element("h2", {}, finding.where || "Possible obstruction"),
-    element("p", {}, `Something has been in this spot since ${when(finding.first_ms)}. Last seen ${when(finding.seen_ms)}.`),
+    element("h2", {}, obstruction(finding)),
+    ...(finding.where ? [element("h3", {}, finding.where)] : []),
+    element("p", {}, `${finding.phrase ? `It looks like ${finding.phrase}. It` : "Something"} has been in this spot since ${when(finding.first_ms)}. Last seen ${when(finding.seen_ms)}.`),
     element("p", { className: "note" }, taskText(task)),
     ...(actions.childElementCount ? [actions] : []),
   );

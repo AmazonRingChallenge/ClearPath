@@ -2,10 +2,11 @@
 import { $, api, button, dayName, element, icon, imageUrl, say, sentence, swap, tag, timeOf, when } from "./app.js";
 import { clearPicture, compare } from "./compare.js";
 import { addDays, dayState, midnight, onDay, real } from "./days.js";
+import { wrong } from "./mistake.js";
 
 const ENDINGS = {
   cleared: (f) => `Seen clear ${when(f.ended_ms)}.`,
-  dismissed: (f) => `Marked as nothing in the way ${when(f.ended_ms)}.`,
+  dismissed: (f) => `Marked as wrong ${when(f.ended_ms)}.`,
   restarted: (f) => `ClearPath started watching afresh ${when(f.ended_ms)}, because the route or its clear pictures changed.`,
   removed: (f) => `The route was removed ${when(f.ended_ms)}.`,
 };
@@ -17,7 +18,7 @@ const TAGS = {
   removed: () => tag("Route removed", "history"),
 };
 
-function entry(found, cameras) {
+function entry(found, cameras, reload) {
   const route = cameras.find((c) => c.id === found.camera)?.routes.find((r) => r.id === found.route);
   // After "nothing was there" or a new route, the clear picture isn't the one this was compared with.
   const clear = found.ended === "dismissed" || found.ended === "restarted" ? null : clearPicture({ route }, found.first_ms);
@@ -34,13 +35,14 @@ function entry(found, cameras) {
     "section",
     { className: "card" },
     found.ended ? TAGS[found.ended]() : tag("Still there", "alert", "attention"),
-    element("h3", {}, `${found.where ? `${found.where}: flagged` : "Flagged"} at ${timeOf(found.flagged_ms)}`),
+    element("h3", {}, `${[found.where, found.name && sentence(found.name)].filter(Boolean).join(", ") || "Something"} flagged at ${timeOf(found.flagged_ms)}`),
     element(
       "p",
       {},
       `First seen ${when(found.first_ms)}. ${found.ended ? ENDINGS[found.ended](found) : `Last seen ${when(found.seen_ms)}.`}`,
     ),
     details,
+    ...(found.ended === "dismissed" ? [] : [wrong(found, reload)]),
   );
 }
 
@@ -122,8 +124,8 @@ function cell(day, data, state, change) {
 
 // ── The list ─────────────────────────────────────────────────────────────
 
-function list(data, cameras, state, change) {
-  const card = (found) => entry(found, cameras);
+function list(data, cameras, state, change, reload) {
+  const card = (found) => entry(found, cameras, reload);
   if (state.day !== null) {
     return [
       element("h2", {}, sentence(dayName(state.day))),
@@ -154,7 +156,12 @@ try {
     if ("day" in what) swap(drawList);
   };
   const drawCalendar = () => $("calendar").replaceChildren(...calendar(data, state, change));
-  const drawList = () => $("history").replaceChildren(...list(data, cameras, state, change));
+  const drawList = () => $("history").replaceChildren(...list(data, cameras, state, change, reload));
+  const reload = async () => {
+    Object.assign(data, await api("/api/history"));
+    drawList();
+    drawCalendar();
+  };
   drawList();
   if (data.since_ms || data.findings.length) {
     drawCalendar();

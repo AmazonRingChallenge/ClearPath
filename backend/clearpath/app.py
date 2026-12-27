@@ -6,7 +6,7 @@ Routes that the Ring Developer Portal points at:
   POST /ring/link        the resident confirms on our page; we finish the link with Ring
   POST /oauth/token      Token Exchange URL (Ring posts the one-time authorization code)
   POST /webhooks/ring    Webhook URL (signed events)
-The other pages are in home.py, setup.py, display.py, walking_routes.py, account.py, family_pages.py,
+The other pages are in home.py, setup.py, display.py, walking_routes.py, learning_pages.py, account.py, family_pages.py,
 notification_pages.py and device_codes.py, and their shared look in pages.py.
 GET on /oauth/token and /webhooks/ring answers the portal's reachability probe.
 """
@@ -24,7 +24,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import account, device_codes, display, family_pages, home, notification_pages, setup, walking_routes
+from . import account, device_codes, display, family_pages, home, learning_pages, notification_pages, setup, walking_routes
 from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
@@ -71,6 +71,7 @@ def create_app(deps: Deps) -> FastAPI:
     signing_key = deps.creds.hmac_signing_key
     app.add_middleware(ViewMiddleware)
     app.include_router(home.create_router(deps.store))
+    app.include_router(learning_pages.create_router(deps.store))
     app.include_router(setup.create_router(deps.store))
     app.include_router(display.create_router(deps.store))
     app.include_router(walking_routes.create_router(deps.store, deps.images))

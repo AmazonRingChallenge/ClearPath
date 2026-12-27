@@ -1,6 +1,9 @@
 // Who is taking care of a possible obstruction, in words. For the resident and for family.
 import { tag, when } from "./app.js";
 
+/** Never more certain than ClearPath is. */
+export const obstruction = ({ name }) => (name ? `Possible obstruction: ${name}` : "Possible obstruction");
+
 export function taskTag({ state }) {
   if (state === "handling") return tag("Being taken care of", "family");
   if (state === "resolved") return tag("Marked as moved", "check");

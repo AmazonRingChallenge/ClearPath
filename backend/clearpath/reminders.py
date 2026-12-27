@@ -32,6 +32,7 @@ from .family import RESIDENT, pack, task_view
 from .places import Places
 from .push import Notification, PushSender, Result
 from .store import RESIDENT_ID, Device, Member, NotifySettings, RouteWatch, Store, WalkingRoute
+from .things import THINGS, looks_like
 from .turns import Turns, clock, is_night, local
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,7 @@ def alert_note(person: Person, things: list, places: list[str], turn_passed: boo
     longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
         found = f"Something new has been in the same spot for {longest}."
+        found += f" {looks_like(things[0].name)}" if things[0].name else ""
     else:
         found = f"{len(things)} new things are on the route. The first has been there for {longest}."
     if places:
@@ -110,9 +112,11 @@ def bedtime_note(
     known = [w for _, w in watches if w]
     flagged = [w for w in known if any(t.flagged_ms for t in w.things)]
     if flagged:
+        named = [THINGS[t.name].phrase for t in flagged[0].things if t.flagged_ms and t.name in THINGS]
+        maybe = f", maybe {named[0]}," if named else ""
         return note(
             "Something may still be in the way",
-            f"Before the lights go out: a possible obstruction on {person.route}{at(flagged[0])} hasn't been cleared yet.",
+            f"Before the lights go out: a possible obstruction{maybe} on {person.route}{at(flagged[0])} hasn't been cleared yet.",
         )
     recent = [w for w in known if w.checked_ms / 1000 > now - FRESH_SECONDS and w.problem != "moved"]
     for watch in recent:
@@ -170,11 +174,12 @@ def week(store: Store, person: Person, zone: str, now: int) -> Week:
         moment = local(f.flagged_ms // 1000, zone)
         where = places.where(f.camera, f.route_id)
         start = f"{moment:%A}, {clock(f.flagged_ms // 1000, zone)}{f' ({where})' if where else ''}: "
+        what = f"{f.name}, " if f.name in THINGS else ""
         if f.ended_ms:
             took.append(f.ended_ms - f.flagged_ms)
-            items.append(f"{start}clear again after {roughly(took[-1])}.{helper(f)}")
+            items.append(f"{start}{what}clear again after {roughly(took[-1])}.{helper(f)}")
         else:
-            items.append(f"{start}not cleared yet.{helper(f)}")
+            items.append(f"{start}{what}not cleared yet.{helper(f)}")
     routes = [w for r in store.list_routes(person.account_id) if person.sees(r.camera) and (w := store.get_watch(person.account_id, r.camera, r.route_id))]
     checked = bool(findings) or any(w.checked_ms > since_ms for w in routes)
     if not checked:

@@ -68,6 +68,7 @@ There is no password. Finishing account linking proves which Ring account the re
 | `/setup`, `/setup/done` | Guided setup: a welcome, then `/routes` and `/alerts` with a progress bar above them, then what is on and what is left |
 | `/routes` | The walking routes: mark them, see what's on them, manage clear pictures, name cameras or stop using one |
 | `/history` | What was flagged each day, when, and when it cleared, with a calendar to pick a day from |
+| `/learned` | What ClearPath learned from "This was wrong", and how to undo it |
 | `/settings` | Links to the other settings pages, the account, signing out |
 | `/display` | Text size, light or dark, simple view. No sign-in needed |
 | `/install` | How to add ClearPath to a phone's home screen. No sign-in needed |
@@ -120,7 +121,7 @@ What keeps the two kinds of sign-in apart:
 
 ### Obstruction detection
 
-After a picture is saved, the worker compares it with the approved ones and remembers what is new on the route. It all runs in the worker with numpy and Pillow: no picture goes to another service, nothing is learned from pictures, and nothing looks for people or faces.
+After a picture is saved, the worker compares it with the approved ones and remembers what is new on the route. It all runs in the worker with numpy and Pillow: no picture goes to another service, nothing is trained on pictures, and nothing looks for faces or tries to tell who someone is.
 
 **One picture** (`detection.py`). The two pictures are lined up, in case the camera was nudged. Then it looks for hard edges, in brightness or colour, that no approved picture has. Groups of them count if they are at least 12% as wide as the route at that spot. They don't count if the floor's own pattern and colour still show through, which means a shadow or a patch of light. A picture that is too dark, in night vision without an approved night picture, or from a different view isn't compared, and changes nothing.
 
@@ -135,7 +136,21 @@ Limits to know about:
 - Things nearly the same colour as the floor, or in strong glare, can be missed.
 - A big change in light can look like something new until a clear picture in that light is approved.
 - In a quiet hallway it can take hours to get 3 pictures.
-- It says that something is there, not what it is.
+- The name can be wrong or missing; see below.
+
+### Names, mistakes and habits
+
+**Names** (`naming.py`). When something is flagged, the worker also says what it looks like: "Possible obstruction: laundry basket". It uses a small network that Google trained on public pictures (ViT Ti/16, ImageNet-21k, Apache 2.0), cut down by `scripts/build_object_names.py` to `object_names.npz` (9.5 MB) and run in numpy. No picture leaves the account. It adds about 0.3 seconds and 120 MB of memory to a check that flags something. The names, and the words around them, are in `things.py`.
+
+On 1,787 public photos of household things, shrunk to the size things have on a hallway floor, it named about half, and 94% of the names it gave were right. When it isn't sure it says "Possible obstruction", as before. Those weren't pictures from Ring cameras, and it hasn't been measured on those yet. It isn't meant for people or pets, but on 320 photos of them it named a thing 11 times, mostly the shoes someone wore.
+
+Every message says "looks like" or "may be". People the resident invited see the name too, also when they don't get pictures.
+
+**"This was wrong"** (`learning.py`, `learning_pages.py`). The resident can say that nothing was there, that it belongs there, or that it's something else. ClearPath keeps the spot and 192 numbers for how it looked, and stays quiet about that spot while it looks the same. Something that looks different there is still pointed out. In a test with 160 photos, the same thing in other light was recognised 93% of the time, and something new put on the spot was missed 18% of the time (`SAME_LOOK`). After two false alarms in one spot within 90 days, something new there needs 6 pictures over an hour instead of 3 over 10 minutes. `/learned` lists what was learned, and each one can be taken back. Nothing is trained, and one home never changes another.
+
+**Habits**. When the same kind of thing was flagged on 3 separate occasions in 30 days, or an unnamed one in the same spot 4 times, the home page gives a tip: "Shoes have been on your walking route 4 times in the last 30 days. Would a shoe rack or a tray by the door help?" There are at most two at a time, and "Not now" puts one away. Walkers and canes never give a tip.
+
+Lessons (`LESSON#<id>`) are kept until the resident takes them back or deletes the account. Names and looks are stored with the findings and go when those do.
 
 ### Email alerts
 
@@ -251,5 +266,5 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
 - **Signing in on a second device means linking again.** Ring allows one link per account, so the resident has to remove ClearPath, which deletes their route, and connect again. Add another way to sign in, such as an emailed link, before launch.
-- **Not built yet:** naming the object.
+- **Object names haven't been measured on real Ring pictures.** Check them on staging before the listing mentions them.
 - **Custom domain**: staging uses the `execute-api` URL. Add a domain before certification so the URLs don't change between stacks.

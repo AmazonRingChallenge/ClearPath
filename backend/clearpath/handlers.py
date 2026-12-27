@@ -84,13 +84,14 @@ def _capture() -> ImageCapture:
     if images is None:
         return ImageCapture(_store(), _ring(), None)
     # Imported here because numpy is slow to load and only the worker needs it.
+    from .naming import object_namer
     from .obstructions import ObstructionFinder
 
     return ImageCapture(
         _store(),
         _ring(),
         images,
-        finder=ObstructionFinder(_store(), images),
+        finder=ObstructionFinder(_store(), images, object_namer),
         alerts=_reminders(),
     )
 

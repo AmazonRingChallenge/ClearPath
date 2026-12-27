@@ -397,3 +397,10 @@ button.row:hover { background: rgb(var(--tint) / .06); }
 .row.warn > .icon:first-child { color: var(--amber); background: var(--amber-soft); }
 button.row.lively:is(:hover, :active) { transform: none; }
 .camera + .camera { margin-top: 2.5rem; }
+
+/* ── "This was wrong" ── */
+.wrong h3 { margin: 1rem 0 .5rem; }
+.choices { margin: 0; padding: 0; list-style: none; }
+.choices li { margin-bottom: .75rem; }
+.choices button { width: 100%; }
+.choices .hint { margin: .25rem .5rem 0; }

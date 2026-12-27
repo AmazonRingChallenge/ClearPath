@@ -45,6 +45,7 @@ from .pages import NAV, PRIVATE, load, render, signed_out
 from .places import Places
 from .sessions import current_session, renew, session_required
 from .store import Finding, Member, Store, TokenRecord
+from .things import phrase
 from .turns import wants_email
 from .walking_routes import require_json
 
@@ -355,6 +356,8 @@ def create_router(
                     "id": f.id,
                     "first_ms": f.first_ms,
                     "seen_ms": f.seen_ms,
+                    "name": f.name,
+                    "phrase": phrase(f.name),
                     "where": places.where(f.camera, f.route_id),  # "" when there is only one route
                     "box": f.box if member.pictures else None,
                     "task": task_json(family.task_view(f, tasks.get(f.id), ids), member, members),
