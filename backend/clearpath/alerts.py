@@ -26,7 +26,8 @@ from urllib.parse import urlencode
 from .emails import Email, EmailSender, compose
 from .family import pack
 from .sessions import join_token
-from .store import AlertSettings, Member, RouteWatch, Store, WatchedThing
+from .store import RESIDENT_ID, AlertSettings, Member, RouteWatch, Store, WatchedThing
+from .turns import Turns, local, wants_email
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,14 @@ def email_link(base_url: str, path: str, settings: AlertSettings) -> str:
 def news(watch: RouteWatch, told_ms: int) -> list[WatchedThing]:
     """Possible obstructions the newest picture shows, flagged since `told_ms`."""
     return [t for t in watch.things if t.flagged_ms > told_ms and t.seen_ms == watch.last_ms]
+
+
+def weekly_email_today(store: Store, account_id: str, person: str, now: int) -> bool:
+    """Whether the weekly summary (reminders.py) was already today's one email."""
+    settings = store.get_notify(account_id, person)
+    if not settings or not settings.weekly_email_at:
+        return False
+    return local(settings.weekly_email_at, settings.zone).date() == local(now, settings.zone).date()
 
 
 def roughly(ms: int) -> str:
@@ -84,16 +93,14 @@ def family_link(base_url: str, path: str, member: Member) -> str:
     return f"{base_url}{path}?{urlencode({'a': pack(member.account_id, member.member_id, member.alert_key or '')})}"
 
 
-def wants_alerts(member: Member) -> bool:
-    return bool(member.joined_at and member.alert_days and member.email and member.alert_confirmed == member.email)
-
-
-def family_email(member: Member, things: list[WatchedThing], base_url: str) -> Email:
+def family_email(member: Member, things: list[WatchedThing], base_url: str, turn_passed: bool = False) -> Email:
     longest = roughly(max(t.seen_ms - t.first_ms for t in things))
     if len(things) == 1:
         found = f"Something new has been in the same spot on {member.home_name}'s walking route for {longest}."
     else:
         found = f"{len(things)} new things are on {member.home_name}'s walking route. The first has been there for {longest}."
+    if turn_passed:
+        found += " Nobody has said they'll take care of it yet."
     stop = family_link(base_url, "/shared/alerts/stop", member)
     return compose(
         member.email or "",
@@ -109,20 +116,24 @@ def family_email(member: Member, things: list[WatchedThing], base_url: str) -> E
 
 def tell_family(store: Store, emails: EmailSender, base_url: str, watch: RouteWatch, now: int) -> int:
     """Email each invited person who asked for it and may see this camera. How many were sent.
-    Everyone has their own limit and their own record of what they were told."""
+    Everyone has their own limit and their own record of what they were told. Someone whose turn
+    hasn't come (turns.py) hears later, from the timer in reminders.py."""
     sent = 0
+    turns = Turns(store, watch.account_id, now)
     for member in store.list_members(watch.account_id):
-        if not wants_alerts(member) or watch.camera not in member.cameras:
+        if not wants_email(member) or watch.camera not in member.cameras:
             continue
-        things = news(watch, member.alerted.get(watch.camera, 0))
+        things = [t for t in news(watch, member.alerted.get(watch.camera, 0)) if turns.reached(member, watch.camera, t)]
         if not things or now - member.alert_sent_at < member.alert_days * DAY_SECONDS:
+            continue
+        if weekly_email_today(store, watch.account_id, member.member_id, now):
             continue
         ids = {"account_id": watch.account_id, "member": member.member_id}
         alerted = {**member.alerted, watch.camera: max(t.flagged_ms for t in things)}
         # Saved before sending, so two pictures handled at the same time can't both send.
         if not store.claim_family_alert(member, now, alerted):
             continue
-        if emails.send(family_email(member, things, base_url)):
+        if emails.send(family_email(member, things, base_url, turns.passed_on(member, [watch]))):
             sent += 1
             log.info("family alert sent", extra=ids)
         else:
@@ -165,6 +176,9 @@ class ObstructionAlerts:
                 return False
             if now - before.last_sent_at < before.every_days * DAY_SECONDS:
                 log.info("alert on hold: too soon after the last one", extra=ids)
+                return False
+            if weekly_email_today(self.store, watch.account_id, RESIDENT_ID, now):
+                log.info("alert on hold: the weekly summary was today's email", extra=ids)
                 return False
             newest = max(t.flagged_ms for t in things)
             claim = replace(before, last_sent_at=now, alerted={**before.alerted, watch.camera: newest})

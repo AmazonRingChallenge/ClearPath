@@ -35,13 +35,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from . import family
-from .alerts import FREQUENCIES, family_link, wants_alerts
+from .alerts import FREQUENCIES, family_link
 from .crypto import mask_email
 from .emails import EmailSender, clean_address, compose
 from .images import ImageStore
 from .pages import NAV, PRIVATE, load, render, signed_out
 from .sessions import current_session, renew, session_required
 from .store import Finding, Member, Store, TokenRecord
+from .turns import wants_email
 from .walking_routes import require_json
 
 log = logging.getLogger(__name__)
@@ -311,7 +312,7 @@ def create_router(
         """None when this copy of ClearPath can't send email."""
         if not (emails and base_url):
             return None
-        return {"email": member.email or "", "every_days": member.alert_days, "confirmed": wants_alerts(member)}
+        return {"email": member.email or "", "every_days": member.alert_days, "confirmed": wants_email(member)}
 
     @router.get("/api/shared")
     def shared(member: Family) -> dict:

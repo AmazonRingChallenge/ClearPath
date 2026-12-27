@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request, Response
 
-from .store import Store, TokenRecord
+from .store import RESIDENT_ID, Store, TokenRecord
 
 # The __Host- prefix makes browsers insist on Secure, Path=/ and no Domain.
 COOKIE = "__Host-clearpath"
@@ -100,7 +100,15 @@ def renew(store: Store, response: Response, session: Session) -> None:
 def sign_out(store: Store, response: Response, session: Session | None) -> None:
     if session:
         store.delete_session(session.account.account_id, session.token_hash)
+        forget_devices(store, session.account.account_id, RESIDENT_ID, session.token_hash)
     clear_cookie(response)
+
+
+def forget_devices(store: Store, account_id: str, person: str, session_hash: str) -> None:
+    """Signing out of a browser also stops its notifications."""
+    for device in store.list_devices(account_id, person):
+        if device.session_hash == session_hash:
+            store.delete_device(account_id, person, device.id)
 
 
 def clear_cookie(response: Response) -> None:

@@ -15,7 +15,6 @@ For each new picture, everything we're already watching is one of these:
 from __future__ import annotations
 
 import base64
-import hashlib
 import logging
 from dataclasses import replace
 
@@ -59,11 +58,9 @@ def _is_obstruction(thing: WatchedThing) -> bool:
 
 
 def _finding(watch: RouteWatch, thing: WatchedThing) -> Finding:
-    # A thing keeps its spot (mask) for as long as it's watched, so this id stays the same.
-    spot = hashlib.sha256(thing.mask.encode()).hexdigest()[:8]
     return Finding(
         account_id=watch.account_id,
-        id=f"{thing.flagged_ms}-{spot}",
+        id=thing.finding_id,
         camera=watch.camera,
         first_ms=thing.first_ms,
         flagged_ms=thing.flagged_ms,

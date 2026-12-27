@@ -2,6 +2,7 @@
 
   api_handler      API Gateway (HTTP API) -> FastAPI via Mangum
   worker_handler   SQS -> webhook event processing (partial batch failures)
+                   EventBridge schedule, with REMINDERS_EVENT as its input -> reminders.py
   refresh_handler  EventBridge schedule -> refresh every linked account's tokens,
                    so a resident who doesn't open the app for 30 days stays linked
 """
@@ -12,13 +13,14 @@ import json
 import logging
 from functools import lru_cache
 
-from .alerts import ObstructionAlerts
 from .capture import ImageCapture, ImageNotReady
 from .config import load_ring_credentials, load_settings
 from .emails import EmailSender, make_email_sender
 from .events import SqsEventQueue
 from .images import S3ImageStore
 from .logs import setup_logging
+from .push import PushSender, WebPushSender, new_private_key
+from .reminders import Reminders
 from .ring_client import RelinkRequired, RingClient
 from .store import DynamoStore
 from .tokens import get_valid_auth
@@ -34,6 +36,9 @@ SCHEDULED_REFRESH_AGE_SECONDS = 24 * 60 * 60
 # The queue moves an event to the dead-letter queue after 5 deliveries. Stop
 # looking for an image before that: a motion event without one isn't a failure.
 MAX_IMAGE_DELIVERIES = 4
+
+# What the schedule that runs every 15 minutes sends. infra/ and the README use the same.
+REMINDERS_EVENT = {"clearpath": "reminders"}
 
 
 @lru_cache(maxsize=1)
@@ -62,6 +67,18 @@ def _emails() -> EmailSender | None:
 
 
 @lru_cache(maxsize=1)
+def _push() -> PushSender | None:
+    base_url = load_settings().base_url
+    return WebPushSender(_store().push_key(new_private_key), contact=base_url) if base_url else None
+
+
+@lru_cache(maxsize=1)
+def _reminders() -> Reminders | None:
+    base_url = load_settings().base_url
+    return Reminders(_store(), _emails(), _push(), base_url) if base_url else None
+
+
+@lru_cache(maxsize=1)
 def _capture() -> ImageCapture:
     images = _images()
     if images is None:
@@ -69,13 +86,12 @@ def _capture() -> ImageCapture:
     # Imported here because numpy is slow to load and only the worker needs it.
     from .obstructions import ObstructionFinder
 
-    emails, base_url = _emails(), load_settings().base_url
     return ImageCapture(
         _store(),
         _ring(),
         images,
         finder=ObstructionFinder(_store(), images),
-        alerts=ObstructionAlerts(_store(), emails, base_url) if emails and base_url else None,
+        alerts=_reminders(),
     )
 
 
@@ -96,6 +112,7 @@ def _api():
         images=_images(),
         emails=_emails(),
         base_url=settings.base_url,
+        push=_push(),
     )
     return Mangum(create_app(deps), lifespan="off")
 
@@ -105,6 +122,12 @@ def api_handler(event, context):
 
 
 def worker_handler(event, context):
+    if event == REMINDERS_EVENT:
+        reminders = _reminders()
+        if reminders is None:
+            log.warning("no reminders: CLEARPATH_BASE_URL is not set")
+            return {"homes": 0}
+        return {"homes": reminders.run(lambda: context.get_remaining_time_in_millis() / 1000)}
     failures = []
     for record in event.get("Records", []):
         try:

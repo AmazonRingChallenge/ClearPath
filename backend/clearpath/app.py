@@ -6,7 +6,8 @@ Routes that the Ring Developer Portal points at:
   POST /ring/link        the resident confirms on our page; we finish the link with Ring
   POST /oauth/token      Token Exchange URL (Ring posts the one-time authorization code)
   POST /webhooks/ring    Webhook URL (signed events)
-The other pages are in home.py, walking_routes.py, account.py and family_pages.py, and their shared look in pages.py.
+The other pages are in home.py, walking_routes.py, account.py and family_pages.py,
+notification_pages.py and device_codes.py, and their shared look in pages.py.
 GET on /oauth/token and /webhooks/ring answers the portal's reachability probe.
 """
 
@@ -23,7 +24,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import account, family_pages, home, walking_routes
+from . import account, device_codes, family_pages, home, notification_pages, walking_routes
 from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
@@ -31,6 +32,7 @@ from .emails import EmailSender
 from .events import EventQueue
 from .images import ImageStore
 from .pages import NAV, icon, render, static_files
+from .push import PushSender
 from .ring_client import RingAuth, RingClient, RingError
 from .sessions import sign_in
 from .store import Store, TokenRecord
@@ -47,6 +49,7 @@ class Deps:
     images: ImageStore | None = None
     emails: EmailSender | None = None  # None when email isn't set up
     base_url: str | None = None  # for links in emails
+    push: PushSender | None = None  # None when notifications aren't set up
 
 
 # ── Pages ───────────────────────────────────────────────────────────────────
@@ -70,6 +73,8 @@ def create_app(deps: Deps) -> FastAPI:
     app.include_router(walking_routes.create_router(deps.store, deps.images))
     app.include_router(create_alert_router(deps.store, deps.emails, deps.base_url))
     app.include_router(family_pages.create_router(deps.store, deps.images, deps.emails, deps.base_url))
+    app.include_router(notification_pages.create_router(deps.store, deps.push, deps.emails))
+    app.include_router(device_codes.create_router(deps.store))
     app.include_router(account.create_router(deps.store, deps.images, deps.queue, deps.ring))
     app.mount("/static", static_files)
 

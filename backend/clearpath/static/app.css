@@ -261,3 +261,4 @@ a.row:active > .icon:last-child { transform: translateX(.375rem); }
 @media (prefers-reduced-transparency: reduce) {
   .tabs, .hero > div { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
+.code { margin: 0 0 1rem; font-size: 2.25rem; font-weight: 650; letter-spacing: .06em; font-variant-numeric: tabular-nums; }

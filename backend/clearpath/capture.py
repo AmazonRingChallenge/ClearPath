@@ -20,8 +20,8 @@ from .store import Store
 from .tokens import get_valid_auth
 
 if TYPE_CHECKING:
-    from .alerts import ObstructionAlerts
     from .obstructions import ObstructionFinder
+    from .reminders import Reminders
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ class ImageCapture:
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.time,
         finder: ObstructionFinder | None = None,
-        alerts: ObstructionAlerts | None = None,
+        alerts: Reminders | None = None,
     ) -> None:
         self.store = store
         self.ring = ring

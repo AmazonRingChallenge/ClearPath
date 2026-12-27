@@ -14,11 +14,17 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / TASK#<finding id>  who is handling a possible obstruction (TTL)
   ACCOUNT#<ring_account_id> / INVITES#<day>      invitations emailed that day, to limit them (TTL)
   ACCOUNT#<ring_account_id> / FINDING#<id>       a possible obstruction, for the history page (TTL)
+  ACCOUNT#<ring_account_id> / NOTIFY#<person>    which notifications they chose, and what they were told
+  ACCOUNT#<ring_account_id> / DEVICE#<person>#<hash>   a phone or computer that gets them
+  ACCOUNT#<ring_account_id> / CODE#<hash>        points to a CODE item, so deleting the account finds it (TTL)
+  CODE#<hash>               / SIGN_IN        a code to sign in on another device, for 10 minutes (TTL)
+  APP                       / PUSH_KEY       our own key for sending notifications, made on first use
   WEBHOOK#<request_id>      / SEEN           de-duplication marker (2 day TTL)
   DELETION#<reference>      / AUDIT          proof that an account was deleted (2 year TTL)
 
 Everything about a person goes under ACCOUNT#<ring_account_id>: delete_account removes that
-whole partition. Anything stored elsewhere needs its own deletion there.
+whole partition. Anything stored elsewhere needs its own deletion there. <person> is a member's
+id, or "resident".
 
 `status` ("pending" or "linked") is indexed by StatusIndex so pending links
 can be matched against a nonce and linked accounts can be refreshed in bulk.
@@ -35,7 +41,8 @@ import json
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field, replace
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Protocol
 
 PENDING_TTL_SECONDS = 15 * 60
@@ -84,6 +91,11 @@ class WatchedThing:
     sightings: int = 1
     covered: int = 0  # pictures in a row where something was in front of it
     flagged_ms: int = 0  # when it became a possible obstruction; 0 if it isn't one
+
+    @property
+    def finding_id(self) -> str:
+        """The id of its Finding. A thing keeps its spot (mask) for as long as it's watched, so this stays the same."""
+        return f"{self.flagged_ms}-{hashlib.sha256(self.mask.encode()).hexdigest()[:8]}"
 
 
 @dataclass
@@ -187,6 +199,50 @@ class Task:
     version: int = 0  # for conditional writes
 
 
+RESIDENT_ID = "resident"  # NotifySettings.person and Device.person, when it isn't a member id
+
+
+@dataclass
+class NotifySettings:
+    """What one person, the resident or someone invited, chose to hear about (see reminders.py).
+    Alerts by email have their own settings, in AlertSettings and Member."""
+
+    account_id: str
+    person: str  # a member id or RESIDENT_ID
+    zone: str = "America/New_York"  # from their browser, such as America/Chicago
+    alerts: bool = False  # possible obstructions, on their devices
+    bedtime: bool = False
+    bedtime_at: int = 21 * 60  # minutes after midnight
+    weekly: bool = False
+    alert_sent_at: int = 0  # epoch seconds
+    alerted: dict[str, int] = field(default_factory=dict)  # as in AlertSettings, for notifications
+    bedtime_day: str = ""  # the last date it went out, where they are
+    weekly_day: str = ""
+    weekly_email_at: int = 0  # epoch seconds
+    tests_at: list[int] = field(default_factory=list)
+    # Only on the resident's: whether family is told one after another instead of all at once.
+    turn_hours: int = 0  # 0 is all at once
+    turn_order: list[str] = field(default_factory=list)  # member ids; anyone missing comes last
+    version: int = 0  # for conditional writes
+
+
+@dataclass(frozen=True)
+class Device:
+    """A browser that gets notifications. The address and keys come from the browser."""
+
+    account_id: str
+    person: str
+    endpoint: str
+    p256dh: str
+    auth: str
+    session_hash: str  # the sign-in it belongs to, so signing out stops them
+    added_at: int  # epoch seconds
+
+    @property
+    def id(self) -> str:
+        return hashlib.sha256(self.endpoint.encode()).hexdigest()[:32]
+
+
 def _member_order(member: Member) -> tuple[int, str]:
     return member.created_at, member.member_id
 
@@ -230,6 +286,14 @@ class Store(Protocol):
     def list_tasks(self, account_id: str) -> list[Task]: ...
     def put_task(self, task: Task, expected_version: int) -> bool: ...  # 0 means none exists yet
     def count_invite_email(self, account_id: str, day: str) -> int: ...  # how many that day, with this one
+    def get_notify(self, account_id: str, person: str) -> NotifySettings | None: ...
+    def put_notify(self, settings: NotifySettings) -> bool: ...  # False if someone else saved first
+    def put_device(self, device: Device) -> None: ...
+    def list_devices(self, account_id: str, person: str) -> list[Device]: ...  # oldest first
+    def delete_device(self, account_id: str, person: str, device_id: str) -> None: ...
+    def push_key(self, new: Callable[[], str]) -> str: ...  # the saved key, or `new()` saved now
+    def put_sign_in_code(self, code_hash: str, account_id: str, person: str, seconds: int) -> None: ...
+    def use_sign_in_code(self, code_hash: str) -> tuple[str, str] | None: ...  # account and person; works once
     def delete_account(self, account_id: str) -> None: ...
     def put_deletion(self, entry: Deletion) -> None: ...
     def get_deletion(self, reference: str) -> Deletion | None: ...
@@ -255,6 +319,10 @@ class MemoryStore:
         self.invite_emails: dict[tuple[str, str], int] = {}
         self.deletions: dict[str, Deletion] = {}
         self.findings: dict[tuple[str, str], Finding] = {}
+        self.notify: dict[tuple[str, str], NotifySettings] = {}
+        self.devices: dict[tuple[str, str, str], Device] = {}
+        self.sign_in_codes: dict[str, tuple[str, str, float]] = {}
+        self.saved_push_key: str | None = None
 
     def put_pending(self, record: TokenRecord) -> None:
         with self._lock:
@@ -426,6 +494,8 @@ class MemoryStore:
     def remove_member(self, account_id: str, member_id: str) -> None:
         with self._lock:
             self.members.pop((account_id, member_id), None)
+            self.notify.pop((account_id, member_id), None)
+            self.devices = {k: v for k, v in self.devices.items() if k[:2] != (account_id, member_id)}
             self.family_sessions = {
                 k: v for k, v in self.family_sessions.items() if k[0] != account_id or v[0] != member_id
             }
@@ -464,8 +534,51 @@ class MemoryStore:
             self.invite_emails[account_id, day] = self.invite_emails.get((account_id, day), 0) + 1
             return self.invite_emails[account_id, day]
 
+    def get_notify(self, account_id: str, person: str) -> NotifySettings | None:
+        with self._lock:
+            return copy.deepcopy(self.notify.get((account_id, person)))
+
+    def put_notify(self, settings: NotifySettings) -> bool:
+        key = settings.account_id, settings.person
+        with self._lock:
+            current = self.notify.get(key)
+            if (current.version if current else 0) != settings.version:
+                return False
+            self.notify[key] = copy.deepcopy(replace(settings, version=settings.version + 1))
+            return True
+
+    def put_device(self, device: Device) -> None:
+        with self._lock:
+            self.devices[device.account_id, device.person, device.id] = device
+
+    def list_devices(self, account_id: str, person: str) -> list[Device]:
+        with self._lock:
+            found = [d for k, d in self.devices.items() if k[:2] == (account_id, person)]
+        return sorted(found, key=lambda d: d.added_at)
+
+    def delete_device(self, account_id: str, person: str, device_id: str) -> None:
+        with self._lock:
+            self.devices.pop((account_id, person, device_id), None)
+
+    def push_key(self, new: Callable[[], str]) -> str:
+        with self._lock:
+            self.saved_push_key = self.saved_push_key or new()
+            return self.saved_push_key
+
+    def put_sign_in_code(self, code_hash: str, account_id: str, person: str, seconds: int) -> None:
+        with self._lock:
+            self.sign_in_codes[code_hash] = (account_id, person, time.time() + seconds)
+
+    def use_sign_in_code(self, code_hash: str) -> tuple[str, str] | None:
+        with self._lock:
+            account_id, person, until = self.sign_in_codes.pop(code_hash, ("", "", 0))
+            return (account_id, person) if until > time.time() else None
+
     def delete_account(self, account_id: str) -> None:
         with self._lock:
+            self.notify = {k: v for k, v in self.notify.items() if k[0] != account_id}
+            self.devices = {k: v for k, v in self.devices.items() if k[0] != account_id}
+            self.sign_in_codes = {k: v for k, v in self.sign_in_codes.items() if v[0] != account_id}
             self.pending.pop(account_id, None)
             self.linked.pop(account_id, None)
             self.locks.pop(account_id, None)
@@ -866,6 +979,9 @@ class DynamoStore:
         for item in self._query(account_id, "FSESSION#"):
             if item["member_id"] == member_id:
                 self.table.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"NOTIFY#{member_id}"})
+        for device in self.list_devices(account_id, member_id):
+            self.delete_device(account_id, member_id, device.id)
 
     def put_family_session(self, account_id: str, member_id: str, token_hash: str, seconds: int) -> None:
         self.table.put_item(
@@ -927,6 +1043,72 @@ class DynamoStore:
         )
         return int(result["Attributes"]["sent"])
 
+    def get_notify(self, account_id: str, person: str) -> NotifySettings | None:
+        key = {"PK": _pk(account_id), "SK": f"NOTIFY#{person}"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        return NotifySettings(**json.loads(item["data"])) if item else None
+
+    def put_notify(self, settings: NotifySettings) -> bool:
+        new = replace(settings, version=settings.version + 1)
+        item = {
+            "PK": _pk(new.account_id),
+            "SK": f"NOTIFY#{new.person}",
+            "version": new.version,
+            "data": json.dumps(asdict(new)),
+        }
+        # As in put_alerts: this can't bring back someone who was removed.
+        unchanged = self._Attr("version").eq(settings.version) if settings.version else self._Attr("PK").not_exists()
+        try:
+            self.table.put_item(Item=item, ConditionExpression=unchanged)
+            return True
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return False
+            raise
+
+    def put_device(self, device: Device) -> None:
+        self.table.put_item(
+            Item={"PK": _pk(device.account_id), "SK": f"DEVICE#{device.person}#{device.id}", **asdict(device)}
+        )
+
+    def list_devices(self, account_id: str, person: str) -> list[Device]:
+        names = [f.name for f in fields(Device)]
+        found = [
+            Device(**{n: int(i[n]) if n == "added_at" else i[n] for n in names})
+            for i in self._query(account_id, f"DEVICE#{person}#")
+        ]
+        return sorted(found, key=lambda d: d.added_at)
+
+    def delete_device(self, account_id: str, person: str, device_id: str) -> None:
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"DEVICE#{person}#{device_id}"})
+
+    def push_key(self, new: Callable[[], str]) -> str:
+        key = {"PK": "APP", "SK": "PUSH_KEY"}
+        item = self.table.get_item(Key=key, ConsistentRead=True).get("Item")
+        if item is None:
+            try:
+                item = {**key, "private_key": new()}
+                self.table.put_item(Item=item, ConditionExpression=self._Attr("PK").not_exists())
+            except Exception as exc:
+                if not self._conditional_failed(exc):
+                    raise
+                item = self.table.get_item(Key=key, ConsistentRead=True)["Item"]  # another Lambda was first
+        return item["private_key"]
+
+    def put_sign_in_code(self, code_hash: str, account_id: str, person: str, seconds: int) -> None:
+        ttl = int(time.time()) + seconds
+        # The pointer goes first, so there's never a code that deleting the account would miss.
+        self.table.put_item(Item={"PK": _pk(account_id), "SK": f"CODE#{code_hash}", "ttl": ttl})
+        self.table.put_item(
+            Item={"PK": f"CODE#{code_hash}", "SK": "SIGN_IN", "account_id": account_id, "person": person, "ttl": ttl}
+        )
+
+    def use_sign_in_code(self, code_hash: str) -> tuple[str, str] | None:
+        old = self.table.delete_item(
+            Key={"PK": f"CODE#{code_hash}", "SK": "SIGN_IN"}, ReturnValues="ALL_OLD"
+        ).get("Attributes")
+        return (old["account_id"], old["person"]) if old and int(old["ttl"]) > time.time() else None
+
     def delete_account(self, account_id: str) -> None:
         """Delete every item stored for this Ring account."""
         kwargs = {"KeyConditionExpression": self._Key("PK").eq(_pk(account_id)), "ProjectionExpression": "PK, SK"}
@@ -936,6 +1118,8 @@ class DynamoStore:
             with self.table.batch_writer() as batch:
                 for item in page.get("Items", []):
                     batch.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
+                    if item["SK"].startswith("CODE#"):
+                        batch.delete_item(Key={"PK": item["SK"], "SK": "SIGN_IN"})
             if "LastEvaluatedKey" not in page:
                 return
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]

@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 
 from fastapi import Request, Response
 
+from .sessions import forget_devices
 from .store import FINDING_DAYS, Finding, Member, Store, Task
 
 COOKIE = "__Host-clearpath-family"
@@ -130,9 +131,7 @@ def join(store: Store, response: Response, token: str) -> Member | None:
     member = store.accept_invite(account_id, member_id, _hash(secret))
     if member is None:  # someone else used it, or the resident removed them, a moment ago
         return None
-    session = secrets.token_urlsafe(32)
-    store.put_family_session(account_id, member_id, _hash(session), SESSION_SECONDS)
-    _set_cookie(response, pack(account_id, session))
+    sign_in(store, response, member)
     return member
 
 
@@ -143,6 +142,12 @@ def _set_cookie(response: Response, value: str) -> None:
     response.set_cookie(
         COOKIE, value, max_age=SESSION_SECONDS, path="/", secure=True, httponly=True, samesite="lax"
     )
+
+
+def sign_in(store: Store, response: Response, member: Member) -> None:
+    session = secrets.token_urlsafe(32)
+    store.put_family_session(member.account_id, member.member_id, _hash(session), SESSION_SECONDS)
+    _set_cookie(response, pack(member.account_id, session))
 
 
 def current_family_session(store: Store, request: Request) -> FamilySession | None:
@@ -168,6 +173,7 @@ def renew(store: Store, response: Response, session: FamilySession) -> None:
 def sign_out(store: Store, response: Response, session: FamilySession | None) -> None:
     if session:
         store.delete_family_session(session.member.account_id, session.token_hash)
+        forget_devices(store, session.member.account_id, session.member.member_id, session.token_hash)
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
 
 

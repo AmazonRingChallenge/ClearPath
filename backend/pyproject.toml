@@ -11,6 +11,8 @@ dependencies = [
   "python-multipart>=0.0.9",
   "numpy>=2.2",
   "pillow>=11",
+  "cryptography>=44",
+  "tzdata>=2025.2",
 ]
 
 [project.optional-dependencies]
