@@ -1,7 +1,6 @@
 """Finding the route again after the camera moved, on a drawn room seen from another angle."""
 
 import io
-import time
 
 import numpy as np
 import pytest
