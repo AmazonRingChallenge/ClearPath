@@ -118,7 +118,16 @@ def test_choose_a_picture_and_save_a_route(home):
         home.add_picture("jane", taken_ms)
     assert jane.get("/api/cameras").json() == {
         "account": "j***e@example.com",
-        "cameras": [{"id": CAMERA, "pictures": [3000, 2000, 1000], "route": None}],
+        "cameras": [
+            {
+                "id": CAMERA,
+                "name": "Camera 1",
+                "off": False,
+                "pictures": [3000, 2000, 1000],
+                "routes": [],
+                "can_add_route": True,
+            }
+        ],
     }
     picture = jane.get("/api/picture", params={"camera": CAMERA, "taken_ms": 2000})
     assert (picture.content, picture.headers["content-type"]) == (JPEG, "image/jpeg")
@@ -126,7 +135,8 @@ def test_choose_a_picture_and_save_a_route(home):
 
     assert save(jane, 2000).status_code == 200
     [camera] = jane.get("/api/cameras").json()["cameras"]
-    assert camera["route"] == {"taken_ms": 2000, "points": ROUTE, "also_clear": [], "status": None}
+    drawn = {"id": "1", "name": "Walking route", "taken_ms": 2000, "points": ROUTE, "also_clear": [], "status": None}
+    assert camera["routes"] == [{**drawn, "where": ""}]
 
 
 def test_approved_picture_outlives_the_original_and_is_replaced(home):
@@ -193,12 +203,12 @@ def test_shows_what_was_found_until_the_route_changes(home):
     watch_with_obstruction(home.store)
 
     def status():
-        return jane.get("/api/cameras").json()["cameras"][0]["route"]["status"]
+        return jane.get("/api/cameras").json()["cameras"][0]["routes"][0]["status"]
 
     assert status() == {
         "checked_ms": 5000,
         "problem": None,
-        "obstructions": [{"box": [0.4, 0.5, 0.6, 0.7], "first_ms": 2000, "seen_ms": 5000, "sightings": 3}],
+        "obstructions": [{"id": "5000-bf61ec4a", "box": [0.4, 0.5, 0.6, 0.7], "first_ms": 2000, "seen_ms": 5000, "sightings": 3, "name": None, "phrase": None}],
         "watching": 1,
     }
     save(jane, points=[[0.3, 0.5], *ROUTE[1:]])
@@ -211,7 +221,7 @@ def test_says_the_camera_moved_only_after_a_second_picture(home, problem, count,
     home.add_picture("jane", 1000)
     save(jane)
     watch_with_obstruction(home.store, problem=problem, problem_count=count)
-    assert jane.get("/api/cameras").json()["cameras"][0]["route"]["status"]["problem"] == shown
+    assert jane.get("/api/cameras").json()["cameras"][0]["routes"][0]["status"]["problem"] == shown
 
 
 def test_approve_more_clear_pictures(home):
@@ -237,7 +247,7 @@ def test_approve_more_clear_pictures(home):
 
     watch_with_obstruction(home.store)
     assert clear(2000).status_code == 200
-    assert jane.get("/api/cameras").json()["cameras"][0]["route"]["status"] is None  # what was found is forgotten
+    assert jane.get("/api/cameras").json()["cameras"][0]["routes"][0]["status"] is None  # what was found is forgotten
     for taken_ms in (2000, 1000, 3000, 4000, 5000, 6000):
         assert clear(taken_ms).status_code == 200
     # The route's own picture stays, plus the newest four.
@@ -335,7 +345,7 @@ def test_on_aws_through_the_lambda_handler(monkeypatch, caplog):
         route = {"camera": CAMERA, "taken_ms": 1000, "points": ROUTE, "approved": True}
         assert call("PUT", "/api/route", body=route)["statusCode"] == 200
         [camera] = json.loads(call("GET", "/api/cameras")["body"])["cameras"]
-        assert camera == {"id": CAMERA, "pictures": [1000], "route": {"taken_ms": 1000, "points": ROUTE, "also_clear": [], "status": None}}
+        assert camera["pictures"] == [1000] and camera["routes"][0]["points"] == ROUTE
 
         # The worker's findings, and approving another picture.
         images.put(image_key("jane", CAMERA, 5000), JPEG)
@@ -343,7 +353,7 @@ def test_on_aws_through_the_lambda_handler(monkeypatch, caplog):
         assert store.get_watch("jane", CAMERA) == watch
         assert not store.put_watch(watch, expected_version=0) and store.put_watch(watch, expected_version=1)
         [camera] = json.loads(call("GET", "/api/cameras")["body"])["cameras"]
-        assert camera["route"]["status"]["obstructions"][0]["seen_ms"] == 5000
+        assert camera["routes"][0]["status"]["obstructions"][0]["seen_ms"] == 5000
         clear = {"camera": CAMERA, "taken_ms": 5000, "approved": True}
         assert call("POST", "/api/clear", body=clear)["statusCode"] == 200
         assert store.list_routes("jane")[0].also_clear == [5000]

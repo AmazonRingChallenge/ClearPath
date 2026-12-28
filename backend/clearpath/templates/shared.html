@@ -1,34 +1,45 @@
 <p id="message" role="alert" hidden></p>
-<section id="loading"><p class="hint">Loading…</p></section>
+<section id="loading"><p class="hint">[[Loading…]]</p></section>
+
+{own}
+<section id="homes" hidden>
+  <h1 tabindex="-1" id="homes-title"></h1>
+  <ul id="homes-list" class="rows"></ul>
+  <div class="actions"><button type="button" id="check-homes" class="secondary">[[Check for updates]]</button></div>
+  <p class="hint">[[Homes that need a look come first. To add another home, open the invitation you got for it in this browser.]]</p>
+  <form method="post" action="/shared/sign-out"><button class="link">[[Sign out of all homes on this device]]</button></form>
+</section>
 
 <section id="home" hidden>
+  <button type="button" id="all-homes" class="link" hidden>[[All homes]]</button>
   <h1 tabindex="-1" id="title"></h1>
   <p id="whose"></p>
   <div id="findings"></div>
   <div id="nothing" class="hero" hidden>
     <img src="/static/scene-clear.svg" alt="">
     <div>
-      <h2>Nothing flagged right now</h2>
-      <p>When something stays on the walking route, you'll see it here. ClearPath only checks when the camera
-      sees motion, and it can miss things.</p>
+      <h2>[[Nothing flagged right now]]</h2>
+      <p>[[When something stays on the walking route, you'll see it here. ClearPath only checks when the camera
+      sees motion, and it can miss things.]]</p>
     </div>
   </div>
-  <div class="actions"><button type="button" id="check-again" class="secondary">Check for updates</button></div>
+  <div class="actions"><button type="button" id="check-again" class="secondary">[[Check for updates]]</button></div>
   <div id="cleared-part" hidden>
-    <h2>Clear again in the last 7 days</h2>
+    <h2>[[Clear again in the last 7 days]]</h2>
     <ul id="cleared" class="rows"></ul>
   </div>
   <div id="alerts-part" hidden>
-    <h2>Email alerts</h2>
+    <h2>[[Email alerts]]</h2>
     <div class="card" id="alerts"></div>
   </div>
+  <ul class="rows"><li><a class="row" id="phone-link" href="/shared/notifications"><span><strong>[[Phone and reminders]]</strong>[[Notifications, bedtime check and weekly summary]]</span></a></li></ul>
   <details>
-    <summary>Sign out or leave</summary>
-    <h3>Sign out of this device</h3>
-    <p>To sign in again you'll need a new link.</p>
-    <form method="post" action="/shared/sign-out"><button class="secondary">Sign out</button></form>
-    <h3 class="later">Stop helping</h3>
+    <summary>[[Sign out or leave]]</summary>
+    <h3>[[Sign out of this device]]</h3>
+    <p id="sign-out-text"></p>
+    <form method="post" action="/shared/sign-out"><button class="secondary">[[Sign out]]</button></form>
+    <h3 class="later">[[Stop helping]]</h3>
     <p id="leave-text"></p>
-    <div class="actions"><button type="button" id="leave" class="danger">Leave</button></div>
+    <div class="actions"><button type="button" id="leave" class="danger">[[Leave]]</button></div>
   </details>
 </section>

@@ -1,6 +1,6 @@
 # ClearPath progress log
 
-_Last updated: December 26, 2026_
+_Last updated: December 27, 2026_
 
 ## Where things stand
 
@@ -8,7 +8,9 @@ The backend code is built, tested and merged to `main`. Staging is live in **us-
 
 Obstruction detection is on: on December 25 it noticed the bed sitting in the walking route.
 
-**Next step: Step 12**, the new look with the home and history pages.
+The new look, history, email alerts and family access have been on staging since December 26.
+
+**Next step: Step 15**, one upload with everything built on December 27, then **Step 16**, the timer for reminders.
 
 Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
 
@@ -30,9 +32,11 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 9 | Image capture | S3 bucket `clearpath-staging-images-<AWS account id>` (public access blocked, objects expire after 7 days), inline policy `clearpath-staging-images` on the role, `CLEARPATH_IMAGES_BUCKET` on the worker, new code zip on the worker | Done |
 | 10 | Walking-route page | Limit the bucket's lifecycle rule to the prefix `images/`. New code zip on `clearpath-staging-api` and `clearpath-staging-worker`. `CLEARPATH_IMAGES_BUCKET` on `clearpath-staging-api`. Then remove and reconnect ClearPath in Ring once, to sign in | Done |
 | 11 | Obstruction detection | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 25 MB, so the upload takes longer than before | Done |
-| 12 | New look, home and history | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. History starts from this upload | **Next** |
-| 13 | Email alerts | In SES (us-east-2), verify the address to send from and, in the sandbox, each address to send to. Inline policy `clearpath-staging-email` on the role: `ses:SendEmail`. New code zip, `CLEARPATH_EMAIL_FROM` and `CLEARPATH_BASE_URL` on `clearpath-staging-api` and `clearpath-staging-worker`. Then open `/alerts` | Not started |
-| 14 | Family access and tasks | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. Emailed invitations and family alerts need step 13; without it, invitations are links the resident sends | Not started |
+| 12 | New look, home and history | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. History starts from this upload | Done |
+| 13 | Email alerts | In SES (us-east-2), verify the address to send from and, in the sandbox, each address to send to. Inline policy `clearpath-staging-email` on the role: `ses:SendEmail`. New code zip, `CLEARPATH_EMAIL_FROM` and `CLEARPATH_BASE_URL` on `clearpath-staging-api` and `clearpath-staging-worker`. Then open `/alerts` | Done |
+| 14 | Family access and tasks | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. Emailed invitations and family alerts need step 13; without it, invitations are links the resident sends | Done |
+| 15 | Everything from December 27, with Spanish and the orange logo | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 42 MB, under the 50 MB limit for a direct upload | **Next** |
+| 16 | Reminder timer (EventBridge) | Schedule `cron(0/15 * * * ? *)` that runs `clearpath-staging-worker` with the input `{"clearpath": "reminders"}`. Without it there is no bedtime check, weekly summary or next family turn. Do step 15 first | Not started |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -60,15 +64,21 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Webhook receiver: signature check, duplicate skip, queue hand-off under 5 s | Built and tested |
 | Rotating refresh tokens with a per-account lock, plus a daily refresh job | Built and tested |
 | Delete all account data when the resident removes ClearPath in the Ring app | Built and tested |
-| Delete the account inside ClearPath, with confirmation and an audit log (Ring requires this) | Built and tested, not yet on staging |
+| Delete the account inside ClearPath, with confirmation and an audit log (Ring requires this) | On staging |
 | `scripts/ring_images.py`: list devices, save the latest camera images | Built, not yet run on a real camera |
 | Image capture after motion, saved to S3 for 7 days | Working on the real camera |
 | Sign-in, approving a clear picture, marking the walking route | Working on the real camera |
 | Obstruction detection: compare new pictures with the approved ones, flag what stays put, show it on the route page | Working on the real camera |
-| New look, home page, 30-day history, safer wording for "nothing is in the way" | Built and tested, not yet on staging |
-| Email alerts with a daily or weekly limit, sign-in with an emailed code | Built and tested, not yet on staging |
-| Family access: invite by link, choose what each person sees, remove at any time | Built and tested, not yet on staging |
-| Tasks: say who is taking care of a possible obstruction, or mark it as moved | Built and tested, not yet on staging |
+| New look, home page, 30-day history, safer wording for "nothing is in the way" | On staging |
+| Email alerts with a daily or weekly limit, sign-in with an emailed code | On staging |
+| Family access: invite by link, choose what each person sees, remove at any time | On staging |
+| Guided setup, before and after pictures, calendar, clear streak, live home page, simple view, light mode, text size, home-screen app | Built and tested, not yet on staging |
+| Tasks: say who is taking care of a possible obstruction, or mark it as moved | On staging |
+| Phone notifications, bedtime check, weekly summary, family told one at a time, sign-in codes for another device | Built and tested, not yet on staging or a real phone |
+| Several routes per camera, named cameras, turning a camera off | Built and tested, not yet on staging |
+| Object names, "This was wrong", habit tips | Built and tested, not yet on staging or on the real camera |
+| Several homes in one view for a helper | Built and tested, not yet on staging |
+| Spanish for the pages, emails and notifications, ready for more languages | Built and tested, not yet on staging. Not yet read by a native speaker |
 
 ## Ring developer app
 
@@ -92,6 +102,11 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-27 | Spanish added everywhere, and all December features put together for one pull request and one upload. |
+| 2026-12-27 | Object names, "This was wrong" and habit tips built, on one branch with the other December features. |
+| 2026-12-27 | Phone notifications, bedtime check, weekly summary and family turns built. |
+| 2026-12-27 | Guided setup and the polish list built: two-column layout, before and after slider, home-screen app, calendar, streak, live updates, simple view, light mode and text size. |
+| 2026-12-27 | Several routes, cameras and homes built. Existing routes, pictures and history carry over unchanged. |
 | 2026-12-27 | Jason's ClearPath logo, redrawn as a vector in the app's orange, added to the pages, browser tab, phone home-screen icon and emails. |
 | 2026-12-26 | New look, home page and history built, then changed to a dark smart-home style with hover and press effects. |
 | 2026-12-26 | Account deletion inside ClearPath built. |

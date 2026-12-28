@@ -2,6 +2,7 @@
 
   HTTP API Gateway -> API Lambda (FastAPI)  -> DynamoDB (tokens, dedupe, locks)
                                             -> SQS events queue -> Worker Lambda -> S3 (camera images)
+  EventBridge (every 15 minutes) -> Worker Lambda (reminders: bedtime check, weekly summary, family turns)
   EventBridge (daily) -> Refresh Lambda (keeps every linked account's tokens fresh)
   Secrets Manager: Ring client id / client secret / HMAC signing key (values set by hand)
 """
@@ -164,6 +165,18 @@ class ClearPathStack(Stack):
             "DailyTokenRefresh",
             schedule=events.Schedule.rate(Duration.hours(24)),
             targets=[targets.LambdaFunction(refresh_fn)],
+        )
+
+        # Turns, bedtime checks and weekly summaries depend on the clock, not on a picture (reminders.py).
+        events.Rule(
+            self,
+            "Reminders",
+            schedule=events.Schedule.cron(minute="0/15"),
+            targets=[
+                targets.LambdaFunction(
+                    worker_fn, event=events.RuleTargetInput.from_object({"clearpath": "reminders"}), retry_attempts=0
+                )
+            ],
         )
 
         # ── HTTP API ──

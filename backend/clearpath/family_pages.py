@@ -17,10 +17,12 @@ For an invited person:
   GET    /api/shared, /api/shared/picture
   POST   /api/shared/tasks, /api/shared/leave, /shared/sign-out
   PUT    /api/shared/alerts           email alerts for this person: how often, and to which address
+                                      (someone who helps in several homes adds ?home=, from /api/shared)
   GET, POST /shared/alerts/confirm    from the email that checks the address
   GET, POST /shared/alerts/stop       from every alert, without a sign-in
 
-Family requests name a finding, never an account or a camera. They can't ask for any other
+Family requests name a finding, never an account or a camera, and a home only by the id this
+person has in it, which works only while their own sign-in includes that home. They can't ask for any other
 picture: not the approved ones, not older ones, not ones without a finding.
 """
 
@@ -35,13 +37,17 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from . import family
-from .alerts import FREQUENCIES, family_link, wants_alerts
+from .alerts import FREQUENCIES, family_link
 from .crypto import mask_email
 from .emails import EmailSender, clean_address, compose
+from .i18n import remember_language, t
 from .images import ImageStore
 from .pages import NAV, PRIVATE, load, render, signed_out
+from .places import Places
 from .sessions import current_session, renew, session_required
 from .store import Finding, Member, Store, TokenRecord
+from .things import looks_like
+from .turns import wants_email
 from .walking_routes import require_json
 
 log = logging.getLogger(__name__)
@@ -84,17 +90,16 @@ def create_router(
     store: Store, images: ImageStore | None, emails: EmailSender | None, base_url: str | None
 ) -> APIRouter:
     router = APIRouter()
-    html = {name: load(f"{name}.html") for name in ("family", "shared", "join", "family-signed-out")}
     require_session = session_required(store)
 
     def require_resident(request: Request, response: Response) -> TokenRecord:
         response.headers.update(PRIVATE)
         return require_session(request).account
 
-    def require_family(request: Request, response: Response) -> Member:
-        session = family.current_family_session(store, request)
+    def require_family(request: Request, response: Response, home: str = "") -> Member:
+        session = family.current_family_session(store, request, home)
         if session is None:
-            raise HTTPException(401, "You no longer have access.")
+            raise HTTPException(401, t("You no longer have access."))
         response.headers.update(PRIVATE)
         return session.member
 
@@ -118,22 +123,22 @@ def create_router(
     def find_member(account_id: str, member_id: str) -> Member:
         member = store.get_member(account_id, member_id)
         if member is None:
-            raise HTTPException(404, "This person no longer has access.")
+            raise HTTPException(404, t("This person no longer has access."))
         return member
 
     def check_cameras(account_id: str, cameras: list[str]) -> list[str]:
-        known = [r.camera for r in store.list_routes(account_id)]
+        known = list(dict.fromkeys(r.camera for r in store.list_routes(account_id)))
         if not known:
-            raise HTTPException(409, "Mark a walking route first. Then you can invite people to help.")
+            raise HTTPException(409, t("Mark a walking route first. Then you can invite people to help."))
         if not cameras or not set(cameras) <= set(known):
-            raise HTTPException(422, "Choose at least one camera to share.")
+            raise HTTPException(422, t("Choose at least one camera to share."))
         return [c for c in known if c in cameras]
 
     def still_linked(account_id: str) -> None:
         # The resident removed ClearPath while this was saving. Keep nothing.
         if store.get_linked(account_id) is None:
             store.delete_account(account_id)
-            raise HTTPException(401, "Please sign in again.")
+            raise HTTPException(401, t("Please sign in again."))
 
     def may_email(account_id: str) -> bool:
         """Invitations and address checks go to addresses nobody has confirmed, so there's a daily limit."""
@@ -149,16 +154,19 @@ def create_router(
         return emails.send(
             compose(
                 member.email,
-                f"{member.home_name} invited you to ClearPath",
+                t("{home} invited you to ClearPath", home=member.home_name),
                 [
-                    f"Hello {member.name},",
-                    f"{member.home_name} would like your help keeping the walking routes at home clear. "
-                    "ClearPath shows you when something may have been left in the way, "
-                    "so you can move it or let others know you're on it.",
+                    t("Hello {name},", name=member.name),
+                    t(
+                        "{home} would like your help keeping the walking routes at home clear. "
+                        "ClearPath shows you when something may have been left in the way, "
+                        "so you can move it or let others know you're on it.",
+                        home=member.home_name,
+                    ),
                 ],
-                button=("See the invitation", f"{base_url}/join#{token}"),
-                after_button=["This link is just for you. It works once, within 7 days."],
-                footer=[f"If you don't know {member.home_name}, you can ignore this email."],
+                button=(t("See the invitation"), f"{base_url}/join#{token}"),
+                after_button=[t("This link is just for you. It works once, within 7 days.")],
+                footer=[t("If you don't know {home}, you can ignore this email.", home=member.home_name)],
                 site=base_url,
             )
         )
@@ -168,16 +176,17 @@ def create_router(
         session = current_session(store, request)
         if session is None:
             return signed_out()
-        response = render("Family", html["family"], active="settings", nav=NAV, scripts=["family.js"])
+        response = render(t("Family"), load("family.html"), active="settings", nav=NAV, scripts=["family.js"])
         renew(store, response, session)
         return response
 
     @router.get("/api/family")
     def list_family(account: Resident) -> dict:
+        places = Places(store, account.account_id)
         members = store.list_members(account.account_id)
         return {
             "members": [describe(m) for m in members],
-            "cameras": [r.camera for r in store.list_routes(account.account_id)],
+            "cameras": [{"id": c, "name": places.camera(c)} for c in dict.fromkeys(r.camera for r in places.routes)],
             "home_name": members[-1].home_name if members else "",
             "email_ready": bool(emails and base_url),
             "full": len(members) >= family.MAX_MEMBERS,
@@ -188,18 +197,18 @@ def create_router(
         account_id = account.account_id
         name, home_name = family.clean_name(body.name), family.clean_name(body.home_name)
         if name is None:
-            raise HTTPException(422, "Check their name. Use letters and spaces, up to 40 characters.")
+            raise HTTPException(422, t("Check their name. Use letters and spaces, up to 40 characters."))
         if home_name is None:
-            raise HTTPException(422, "Check your name. Use letters and spaces, up to 40 characters.")
+            raise HTTPException(422, t("Check your name. Use letters and spaces, up to 40 characters."))
         email = clean_address(body.email) if body.email.strip() else None
         if body.email.strip() and email is None:
-            raise HTTPException(422, "That email address doesn't look right.")
+            raise HTTPException(422, t("That email address doesn't look right."))
         cameras = check_cameras(account_id, body.cameras)
         current = store.list_members(account_id)
         if len(current) >= family.MAX_MEMBERS:
-            raise HTTPException(409, f"You can invite up to {family.MAX_MEMBERS} people. Remove someone first.")
+            raise HTTPException(409, t("You can invite up to {count} people. Remove someone first.", count=family.MAX_MEMBERS))
         if email and any(m.email == email for m in current):
-            raise HTTPException(409, "Someone with this email address is already on your list.")
+            raise HTTPException(409, t("Someone with this email address is already on your list."))
         member, token = family.new_member(account_id, name, home_name, cameras, body.pictures, email)
         store.add_member(member)
         still_linked(account_id)
@@ -211,7 +220,7 @@ def create_router(
         cameras = check_cameras(account.account_id, body.cameras)
         member = store.update_member(account.account_id, member_id, cameras=cameras, pictures=body.pictures)
         if member is None:
-            raise HTTPException(404, "This person no longer has access.")
+            raise HTTPException(404, t("This person no longer has access."))
         log.info("family access changed", extra={"account_id": account.account_id, "member": member_id})
         return {"member": describe(member)}
 
@@ -220,7 +229,7 @@ def create_router(
         member = find_member(account.account_id, member_id)
         token = family.renew_invite(store, member)
         if token is None:
-            raise HTTPException(404, "This person no longer has access.")
+            raise HTTPException(404, t("This person no longer has access."))
         emailed = body.send_email and email_invite(member, token)
         return {"member": describe(find_member(account.account_id, member_id)), "token": token, "emailed": emailed}
 
@@ -235,7 +244,7 @@ def create_router(
 
     def change_task(finding: Finding | None, action: str, by: str) -> family.TaskView:
         if finding is None:
-            raise HTTPException(404, "This is no longer on the list.")
+            raise HTTPException(404, t("This is no longer on the list."))
         try:
             view = family.change_task(store, finding, action, by)
         except family.TaskConflict as exc:
@@ -266,10 +275,10 @@ def create_router(
 
     @router.get("/join", response_class=HTMLResponse)
     def join_page() -> HTMLResponse:
-        return render("Invitation", html["join"], scripts=["join.js"])
+        return render(t("Invitation"), load("join.html"), scripts=["join.js"])
 
     def invalid() -> HTTPException:
-        return HTTPException(404, "This invitation has already been used or has run out. Ask for a new link.")
+        return HTTPException(404, t("This invitation has already been used or has run out. Ask for a new link."))
 
     @router.post("/api/join/look", dependencies=json_only)
     def look(body: TokenInput, response: Response) -> dict:
@@ -280,14 +289,19 @@ def create_router(
         return {"name": member.name, "home_name": member.home_name, "pictures": member.pictures}
 
     @router.post("/api/join", dependencies=json_only)
-    def join(body: TokenInput, response: Response) -> dict:
+    def join(request: Request, body: TokenInput, response: Response) -> dict:
         response.headers.update(PRIVATE)
-        member = family.join(store, response, body.token)
+        try:
+            member = family.join(store, request, response, body.token)
+        except family.HomesFull as exc:
+            text = t("This browser can't show any more homes. Leave one first, or open the link in another browser.")
+            raise HTTPException(409, text) from exc
         if member is None:
             raise invalid()
         still_linked(member.account_id)
+        remember_language(store, member.account_id, member.member_id)
         log.info("family member joined", extra={"account_id": member.account_id, "member": member.member_id})
-        return {"status": "joined"}
+        return {"status": "joined", "home": member.member_id}
 
     # ── The family page ─────────────────────────────────────────────────────
 
@@ -295,32 +309,48 @@ def create_router(
         finding = store.get_finding(member.account_id, finding_id)
         # The same answer for "doesn't exist" and "not shared with you".
         if finding is None or finding.camera not in member.cameras:
-            raise HTTPException(404, "This is no longer on the list.")
+            raise HTTPException(404, t("This is no longer on the list."))
         return finding
 
     @router.get("/shared", response_class=HTMLResponse)
     def shared_page(request: Request) -> HTMLResponse:
-        session = family.current_family_session(store, request)
-        if session is None:
-            return render("Signed out", html["family-signed-out"], status=401)
-        response = render("Helping at home", html["shared"], scripts=["shared.js"])
-        family.renew(store, response, session)
+        homes = family.current_homes(store, request)
+        if not homes:
+            return render(t("Signed out"), load("family-signed-out.html"), status=401)
+        own = '<p><a href="/">' + t("Go to your own home") + "</a></p>" if current_session(store, request) else ""
+        response = render(t("Helping at home"), load("shared.html").replace("{own}", own), scripts=["shared.js"])
+        family.renew(store, response, homes)
         return response
 
     def alert_state(member: Member) -> dict | None:
         """None when this copy of ClearPath can't send email."""
         if not (emails and base_url):
             return None
-        return {"email": member.email or "", "every_days": member.alert_days, "confirmed": wants_alerts(member)}
+        return {"email": member.email or "", "every_days": member.alert_days, "confirmed": wants_email(member)}
 
     @router.get("/api/shared")
-    def shared(member: Family) -> dict:
+    def shared(request: Request, response: Response) -> dict:
+        """Every home this person helps in. Those with something to look at come first."""
+        response.headers.update(PRIVATE)
+        homes = [shared_home(h.member) for h in family.current_homes(store, request)]
+        if not homes:
+            raise HTTPException(401, t("You no longer have access."))
+
+        def urgency(home: dict) -> tuple[int, str]:
+            states = [f["task"]["state"] for f in home["findings"]]
+            return (0 if "open" in states else 1 if states else 2, home["home_name"].casefold())
+
+        return {"homes": sorted(homes, key=urgency)}
+
+    def shared_home(member: Member) -> dict:
         members = store.list_members(member.account_id)
         tasks = {t.finding_id: t for t in store.list_tasks(member.account_id)}
         findings = [f for f in store.list_findings(member.account_id) if f.camera in member.cameras]
         ids = {m.member_id for m in members}
         since = (time.time() - RECENT_SECONDS) * 1000
+        places = Places(store, member.account_id)
         return {
+            "id": member.member_id,
             "name": member.name,
             "home_name": member.home_name,
             "pictures": member.pictures,
@@ -330,13 +360,20 @@ def create_router(
                     "id": f.id,
                     "first_ms": f.first_ms,
                     "seen_ms": f.seen_ms,
+                    "name": f.name,
+                    "looks_like": looks_like(f.name),  # a sentence, or ""
+                    "where": places.where(f.camera, f.route_id),  # "" when there is only one route
                     "box": f.box if member.pictures else None,
                     "task": task_json(family.task_view(f, tasks.get(f.id), ids), member, members),
                 }
                 for f in findings
                 if not f.ended_ms
             ],
-            "cleared": [{"first_ms": f.first_ms, "ended_ms": f.ended_ms} for f in findings if f.ended_ms > since],
+            "cleared": [
+                {"first_ms": f.first_ms, "ended_ms": f.ended_ms, "where": places.where(f.camera, f.route_id)}
+                for f in findings
+                if f.ended_ms > since and f.ended in ("cleared", "dismissed")
+            ],
         }
 
     @router.get("/api/shared/picture")
@@ -344,10 +381,10 @@ def create_router(
         """The newest picture of one possible obstruction, and nothing else."""
         found = shared_finding(member, finding)
         if not member.pictures or found.ended_ms:
-            raise HTTPException(404, "This picture isn't available.")
+            raise HTTPException(404, t("This picture isn't available."))
         content = images.get_picture(member.account_id, found.camera, found.seen_ms) if images else None
         if content is None:
-            raise HTTPException(404, "This picture isn't available.")
+            raise HTTPException(404, t("This picture isn't available."))
         return Response(content, media_type="image/jpeg", headers=PRIVATE)
 
     @router.post("/api/shared/tasks", dependencies=json_only)
@@ -356,42 +393,44 @@ def create_router(
         return task_json(view, member, store.list_members(member.account_id))
 
     @router.put("/api/shared/alerts", dependencies=json_only)
-    def set_alerts(member: Family, body: AlertInput) -> dict:
+    def set_alerts(request: Request, member: Family, body: AlertInput) -> dict:
         ids = member.account_id, member.member_id
         if not body.every_days:
             return {"alerts": alert_state(save_member(store.update_member(*ids, alert_days=0)))}
         if not (emails and base_url):
-            raise HTTPException(503, "Email isn't set up for ClearPath yet.")
+            raise HTTPException(503, t("Email isn't set up for ClearPath yet."))
         address = clean_address(body.email)
         if address is None:
-            raise HTTPException(422, "That email address doesn't look right.")
+            raise HTTPException(422, t("That email address doesn't look right."))
         changes: dict = {"alert_days": body.every_days, "email": address}
-        if member.alert_confirmed == address:
+        confirmed = {h.member.alert_confirmed for h in family.current_homes(store, request)}
+        if address in confirmed:  # here, or in another home this person helps in
+            changes |= {"alert_confirmed": address, "alert_key": member.alert_key or secrets.token_urlsafe(24)}
             return {"alerts": alert_state(save_member(store.update_member(*ids, **changes)))}
         # The resident typed this address, or this person just did. Either could have a typo, so ask first.
         # A new key makes links sent to any earlier address stop working.
         if not may_email(member.account_id):
-            raise HTTPException(429, "That's a lot of emails for one day. Please try again tomorrow.")
+            raise HTTPException(429, t("That's a lot of emails for one day. Please try again tomorrow."))
         changes |= {"alert_confirmed": None, "alert_key": secrets.token_urlsafe(24)}
         member = save_member(store.update_member(*ids, **changes))
         sent = emails.send(
             compose(
                 address,
-                "Confirm your ClearPath alerts",
-                [f"Do you want an email when something may be in the way in {member.home_name}'s home?"],
-                button=("Confirm", family_link(base_url, "/shared/alerts/confirm", member)),
-                after_button=["If you didn't ask for this, you can ignore this email and you won't get any more."],
+                t("Confirm your ClearPath alerts"),
+                [t("Do you want an email when something may be in the way in {home}'s home?", home=member.home_name)],
+                button=(t("Confirm"), family_link(base_url, "/shared/alerts/confirm", member)),
+                after_button=[t("If you didn't ask for this, you can ignore this email and you won't get any more.")],
                 site=base_url,
             )
         )
         if not sent:
             store.update_member(*ids, alert_days=0)
-            raise HTTPException(502, "The email couldn't be sent. Please check the address, or try again later.")
+            raise HTTPException(502, t("The email couldn't be sent. Please check the address, or try again later."))
         return {"alerts": alert_state(member)}
 
     def save_member(member: Member | None) -> Member:
         if member is None:
-            raise HTTPException(401, "You no longer have access.")
+            raise HTTPException(401, t("You no longer have access."))
         return member
 
     # From links in emails. Opening one changes nothing, because mail filters open links before people do.
@@ -408,7 +447,7 @@ def create_router(
         return render(title, body, status=status)
 
     def old_link() -> HTMLResponse:
-        return note_page("This link doesn't work any more", "You can change your emails in ClearPath.", status=404)
+        return note_page(t("This link doesn't work any more"), t("You can change your emails in ClearPath."), status=404)
 
     def ask(a: str, action: str, title: str, text: str, label: str) -> HTMLResponse:
         address = html_lib.escape(f"/shared/alerts/{action}?a={a}")
@@ -420,8 +459,12 @@ def create_router(
         member = from_email(a)
         if member is None or not member.email:
             return old_link()
-        text = f"ClearPath will email {mask_email(member.email)} when something may be in the way in {member.home_name}'s home."
-        return ask(a, "confirm", "Turn on email alerts?", text, "Turn on")
+        text = t(
+            "ClearPath will email {address} when something may be in the way in {home}'s home.",
+            address=mask_email(member.email),
+            home=member.home_name,
+        )
+        return ask(a, "confirm", t("Turn on email alerts?"), text, t("Turn on"))
 
     @router.post("/shared/alerts/confirm", response_class=HTMLResponse)
     def confirm(a: str = "") -> HTMLResponse:
@@ -429,13 +472,17 @@ def create_router(
         if member is None or not member.alert_days:
             return old_link()
         store.update_member(member.account_id, member.member_id, alert_confirmed=member.email)
-        return note_page("Email alerts are on", f"{FREQUENCIES[member.alert_days]}. Every email has a link to stop them.")
+        return note_page(
+            t("Email alerts are on"), f"{t(FREQUENCIES[member.alert_days])}. {t('Every email has a link to stop them.')}"
+        )
 
     @router.get("/shared/alerts/stop", response_class=HTMLResponse)
     def stop_page(a: str = "") -> HTMLResponse:
         if from_email(a) is None:
             return old_link()
-        return ask(a, "stop", "Stop these emails?", "You can still open ClearPath to see how things are.", "Stop the emails")
+        return ask(
+            a, "stop", t("Stop these emails?"), t("You can still open ClearPath to see how things are."), t("Stop the emails")
+        )
 
     @router.post("/shared/alerts/stop", response_class=HTMLResponse)
     def stop(a: str = "") -> HTMLResponse:
@@ -443,19 +490,18 @@ def create_router(
         if member is None:
             return old_link()
         store.update_member(member.account_id, member.member_id, alert_days=0)
-        return note_page("Email alerts are off", "ClearPath won't email you about possible obstructions any more.")
+        return note_page(t("Email alerts are off"), t("ClearPath won't email you about possible obstructions any more."))
 
     @router.post("/api/shared/leave", dependencies=json_only)
-    def leave(member: Family, response: Response) -> dict:
-        store.remove_member(member.account_id, member.member_id)
-        family.sign_out(store, response, None)
+    def leave(request: Request, member: Family, response: Response) -> dict:
+        family.leave(store, request, response, member)
         log.info("family member left", extra={"account_id": member.account_id, "member": member.member_id})
         return {"status": "left"}
 
     @router.post("/shared/sign-out")
     def family_sign_out(request: Request) -> Response:
         response = RedirectResponse("/shared", status_code=303)
-        family.sign_out(store, response, family.current_family_session(store, request))
+        family.sign_out(store, response, family.current_homes(store, request))
         return response
 
     return router
@@ -468,11 +514,11 @@ def task_json(view: family.TaskView, viewer: Member | None, members: list[Member
     if view.by is None:
         by = None
     elif view.by == viewer_id:
-        by = "You"
+        by = t("You")
     elif view.by == family.RESIDENT:
         by = viewer.home_name  # only someone else can get here
     else:
-        by = names.get(view.by, "Someone who no longer has access")
+        by = names.get(view.by) or t("Someone who no longer has access")
     return {
         "state": view.state,
         "by": by,

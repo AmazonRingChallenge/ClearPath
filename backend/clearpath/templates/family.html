@@ -1,49 +1,49 @@
 <p id="message" role="alert" hidden></p>
 
-<section id="loading"><p class="hint">Loading…</p></section>
+<section id="loading"><p class="hint">[[Loading…]]</p></section>
 
 <section id="list" hidden>
-  <h1 tabindex="-1">Family</h1>
-  <p>Invite people you trust to help keep your route clear. You choose what each person sees, and you can
-  remove them at any time.</p>
+  <h1 tabindex="-1">[[Family]]</h1>
+  <p>[[Invite people you trust to help keep your route clear. You choose what each person sees, and you can
+  remove them at any time.]]</p>
   <div id="people"></div>
   <div id="nobody" class="hero" hidden>
     <img src="/static/scene-clear.svg" alt="">
     <div>
-      <h2>Only you, for now</h2>
-      <p>Nobody else can see anything. Someone you invite can see when something may be in the way,
-      and tell you they'll move it.</p>
+      <h2>[[Only you, for now]]</h2>
+      <p>[[Nobody else can see anything. Someone you invite can see when something may be in the way,
+      and tell you they'll move it.]]</p>
     </div>
   </div>
-  <p id="full" class="note" hidden>Your list is full. Remove someone before you invite another person.</p>
+  <p id="full" class="note" hidden>[[Your list is full. Remove someone before you invite another person.]]</p>
   <div id="no-route" class="card" hidden>
-    <h2>First, mark your walking route</h2>
-    <p>There's nothing to share until ClearPath knows which route to watch.</p>
-    <div class="actions"><a class="button" href="/routes">Set up the route</a></div>
+    <h2>[[First, mark your walking route]]</h2>
+    <p>[[There's nothing to share until ClearPath knows which route to watch.]]</p>
+    <div class="actions"><a class="button" href="/routes">[[Set up the route]]</a></div>
   </div>
-  <div class="actions"><button type="button" id="invite" hidden>Invite someone</button></div>
+  <div class="actions"><button type="button" id="invite" hidden>[[Invite someone]]</button></div>
   <details>
-    <summary>What people you invite can and can't do</summary>
-    <p>They can see possible obstructions on the cameras you share, say they're taking care of one, and mark it as moved.</p>
-    <p>They can't see your live camera or your other pictures, change your route or settings, or invite others.
-    They don't need a Ring account.</p>
+    <summary>[[What people you invite can and can't do]]</summary>
+    <p>[[They can see possible obstructions on the cameras you share, say they're taking care of one, and mark it as moved.]]</p>
+    <p>[[They can't see your live camera or your other pictures, change your route or settings, or invite others.
+    They don't need a Ring account.]]</p>
   </details>
 </section>
 
 <section id="form" hidden>
-  <h1 tabindex="-1">Invite someone</h1>
+  <h1 tabindex="-1">[[Invite someone]]</h1>
   <form id="invite-form" class="card" autocomplete="off">
-    <label class="field">Their name
+    <label class="field">[[Their name]]
       <input type="text" id="name" maxlength="40" required></label>
-    <label class="field">Your name, so they know who it's from
+    <label class="field">[[Your name, so they know who it's from]]
       <input type="text" id="home-name" maxlength="40" required></label>
-    <label class="field" id="email-field">Their email address (optional)
+    <label class="field" id="email-field">[[Their email address (optional)]]
       <input type="email" id="email" maxlength="254" aria-describedby="email-hint">
-      <span class="hint" id="email-hint">We'll email them the invitation. You also get a link to send yourself.</span></label>
+      <span class="hint" id="email-hint">[[We'll email them the invitation. You also get a link to send yourself.]]</span></label>
     <div id="access"></div>
     <div class="actions">
-      <button id="send">Make the invitation</button>
-      <button type="button" id="cancel" class="secondary">Cancel</button>
+      <button id="send">[[Make the invitation]]</button>
+      <button type="button" id="cancel" class="secondary">[[Cancel]]</button>
     </div>
   </form>
 </section>
@@ -52,12 +52,12 @@
   <h1 tabindex="-1" id="link-title"></h1>
   <div class="card">
     <p id="link-text"></p>
-    <label class="field">Invitation link <input type="text" id="link" readonly></label>
+    <label class="field">[[Invitation link]] <input type="text" id="link" readonly></label>
     <div class="actions">
-      <button type="button" id="share" hidden>Share the link</button>
-      <button type="button" id="copy">Copy the link</button>
+      <button type="button" id="share" hidden>[[Share the link]]</button>
+      <button type="button" id="copy">[[Copy the link]]</button>
     </div>
     <p class="note attention" id="link-warning"></p>
   </div>
-  <div class="actions"><button type="button" id="done" class="secondary">Done</button></div>
+  <div class="actions"><button type="button" id="done" class="secondary">[[Done]]</button></div>
 </section>

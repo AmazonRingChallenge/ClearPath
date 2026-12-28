@@ -15,25 +15,35 @@ For each new picture, everything we're already watching is one of these:
 from __future__ import annotations
 
 import base64
-import hashlib
 import logging
+from collections.abc import Callable
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from .detection import GRID, Comparison, Picture, UnreadablePicture, align, box, compare, route_mask, same_thing
 from .images import ImageStore
-from .store import Finding, RouteWatch, Store, WalkingRoute, WatchedThing
+from .learning import apply_lessons, corrected_name, is_wary
+from .places import forget_route
+from .store import Finding, Lesson, RouteWatch, Store, WalkingRoute, WatchedThing
+
+if TYPE_CHECKING:
+    from .naming import Look, ObjectNamer
 
 log = logging.getLogger(__name__)
 
 MIN_SIGHTINGS = 3
 MIN_SPAN_MS = 10 * 60 * 1000
+# Where the resident has said more than once that nothing was there (learning.is_wary).
+WARY_SIGHTINGS = 6
+WARY_SPAN_MS = 60 * 60 * 1000
 # Pictures closer together than this are one look: someone can stand still for a few seconds.
 MIN_GAP_MS = 60 * 1000
 MAX_COVERED = 5  # then forget it, unless it was already a possible obstruction
 MAX_THINGS = 8
 OVERLAP = 0.5  # share of the smaller of two spots that makes them the same spot
+MAX_LOOKS = 3  # pictures to try to name a thing from
 CLEAR = 0.2  # share of a spot that may still look new when the thing is gone
 
 
@@ -54,37 +64,60 @@ def _same_spot(a: np.ndarray, b: np.ndarray) -> bool:
     return bool((a & b).sum() >= OVERLAP * min(a.sum(), b.sum()))
 
 
-def _is_obstruction(thing: WatchedThing) -> bool:
-    return thing.sightings >= MIN_SIGHTINGS and thing.seen_ms - thing.first_ms >= MIN_SPAN_MS
+def _is_obstruction(thing: WatchedThing, wary: bool) -> bool:
+    sightings, span_ms = (WARY_SIGHTINGS, WARY_SPAN_MS) if wary else (MIN_SIGHTINGS, MIN_SPAN_MS)
+    return thing.sightings >= sightings and thing.seen_ms - thing.first_ms >= span_ms
 
 
 def _finding(watch: RouteWatch, thing: WatchedThing) -> Finding:
-    # A thing keeps its spot (mask) for as long as it's watched, so this id stays the same.
-    spot = hashlib.sha256(thing.mask.encode()).hexdigest()[:8]
     return Finding(
         account_id=watch.account_id,
-        id=f"{thing.flagged_ms}-{spot}",
+        id=watch.finding_id(thing),
         camera=watch.camera,
         first_ms=thing.first_ms,
         flagged_ms=thing.flagged_ms,
         seen_ms=thing.seen_ms,
         box=thing.box,
+        route_id=watch.route_id,
+        name=thing.name,
+        look=thing.look,
     )
 
 
 class ObstructionFinder:
-    def __init__(self, store: Store, images: ImageStore) -> None:
+    def __init__(self, store: Store, images: ImageStore, namer: Callable[[], ObjectNamer] | None = None) -> None:
         self.store = store
         self.images = images
+        self.namer = namer  # called when there is something to name; None leaves everything unnamed
 
-    def check(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> RouteWatch | None:
-        """Compare a new picture with the approved ones and remember what's new. None if it wasn't used."""
+    def check(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> list[RouteWatch]:
+        """Compare a new picture with the approved ones of every route on this camera, and remember
+        what's new. One entry for each route the picture was used for."""
         ids = {"account_id": account_id, "camera": camera, "taken_ms": taken_ms}
-        route = next((r for r in self.store.list_routes(account_id) if r.camera == camera), None)
-        if route is None:
-            return None
+        routes = [r for r in self.store.list_routes(account_id) if r.camera == camera]
+        if not routes:
+            return []
         try:
             picture = Picture(content)
+        except UnreadablePicture as exc:
+            log.warning("route not checked: a picture can't be read", extra={**ids, "reason": str(exc)})
+            return []
+        watches = []
+        for route in routes:
+            try:
+                watch = self._check_route(route, picture, taken_ms, content)
+            except Exception:
+                # One route's trouble must not keep the others from being checked.
+                log.exception("route check failed", extra={**ids, "route": route.route_id})
+                continue
+            if watch:
+                watches.append(watch)
+        return watches
+
+    def _check_route(self, route: WalkingRoute, picture: Picture, taken_ms: int, content: bytes) -> RouteWatch | None:
+        account_id, camera, route_id = route.account_id, route.camera, route.route_id
+        ids = {"account_id": account_id, "camera": camera, "route": route_id, "taken_ms": taken_ms}
+        try:
             result = self._compare(route, picture)
         except UnreadablePicture as exc:
             log.warning("route not checked: a picture can't be read", extra={**ids, "reason": str(exc)})
@@ -93,16 +126,21 @@ class ObstructionFinder:
             log.error("route not checked: the approved picture is missing", extra=ids)
             return None
 
+        looks: dict[str, Look] = {}
         for _ in range(5):  # two pictures can be processed at the same time
-            old = self.store.get_watch(account_id, camera)
+            old = self.store.get_watch(account_id, camera, route_id)
             version = old.version if old else 0
             if old is None or old.route_version != route.version:
-                old = RouteWatch(account_id, camera, route.version, last_ms=route.taken_ms)
+                old = RouteWatch(account_id, camera, route.version, last_ms=route.taken_ms, route_id=route_id)
             if taken_ms <= old.last_ms:
                 # Ring returned the same picture for two events, or this one arrived late.
                 log.info("route not checked: a newer picture was already used", extra=ids)
                 return None
-            new = self._update(old, result, picture, taken_ms)
+            lessons = self.store.list_lessons(account_id)
+            new = self._update(old, result, picture, taken_ms, lessons)
+            self._name(new, content, lessons, looks)
+            if quieted := apply_lessons(new, lessons):
+                log.info("kept quiet: the resident said so before", extra={**ids, "things": len(quieted)})
             new.version = version + 1
             if self.store.put_watch(new, expected_version=version):
                 break
@@ -115,17 +153,46 @@ class ObstructionFinder:
             # The resident removed ClearPath while this was running. Keep nothing.
             self.store.delete_account(account_id)
             return None
+        if not any(r.key == route.key for r in self.store.list_routes(account_id)):
+            # The resident removed the route while this was running.
+            forget_route(self.store, route, taken_ms)
+            return None
         log.info(
             "route checked",
             extra={
                 **ids,
                 "problem": result.problem,
                 "new_in_picture": len(result.objects or []),
-                "watching": sum(not t.flagged_ms for t in new.things),
+                "watching": sum(not t.flagged_ms and not t.quiet for t in new.things),
                 "possible_obstructions": sum(bool(t.flagged_ms) for t in new.things),
             },
         )
         return new
+
+    def _name(self, watch: RouteWatch, content: bytes, lessons: list[Lesson], looks: dict[str, Look]) -> None:
+        """Name the possible obstructions this picture shows. `looks` remembers what was found,
+        because saving may need another try and this takes a second or two."""
+        if self.namer is None:
+            return
+        for thing in watch.things:
+            if not thing.flagged_ms or thing.seen_ms != watch.last_ms or thing.looks >= MAX_LOOKS:
+                continue
+            if thing.name and thing.look:
+                continue
+            try:
+                look = looks.get(thing.mask) or self.namer().look(content, thing.box)
+            except Exception:
+                # The name is an extra. What was found still counts.
+                log.exception("not named", extra={"account_id": watch.account_id})
+                return
+            looks[thing.mask] = look
+            thing.looks += 1
+            thing.look = thing.look or look.vector
+            known, name = corrected_name(look.vector, lessons)
+            thing.name = name if known else look.name
+            if known:
+                thing.looks = MAX_LOOKS
+            log.info("named", extra={"account_id": watch.account_id, "thing": thing.name, "try": thing.looks})
 
     def _keep_history(self, watch: RouteWatch) -> None:
         """Save the possible obstructions there are now, and end the saved ones that are gone.
@@ -135,7 +202,8 @@ class ObstructionFinder:
             self.store.put_finding(finding)
         ids = {f.id for f in current}
         for finding in self.store.list_findings(watch.account_id):
-            if finding.camera == watch.camera and not finding.ended_ms and finding.id not in ids:
+            same_route = (finding.camera, finding.route_id) == (watch.camera, watch.route_id)
+            if same_route and not finding.ended_ms and finding.id not in ids:
                 self.store.end_finding(watch.account_id, finding.id, watch.last_ms, "cleared")
 
     def _compare(self, route: WalkingRoute, picture: Picture) -> Comparison | None:
@@ -157,7 +225,9 @@ class ObstructionFinder:
         objects = [o for o in best.objects if all(_covers(r.changed, o) >= CLEAR for r in usable)]
         return Comparison(None, best.shift, changed, objects)
 
-    def _update(self, old: RouteWatch, result: Comparison, picture: Picture, taken_ms: int) -> RouteWatch:
+    def _update(
+        self, old: RouteWatch, result: Comparison, picture: Picture, taken_ms: int, lessons: list[Lesson]
+    ) -> RouteWatch:
         if result.problem:
             repeats = old.problem_count + 1 if old.problem == result.problem else 1
             return replace(old, last_ms=taken_ms, problem=result.problem, problem_count=repeats)
@@ -187,7 +257,8 @@ class ObstructionFinder:
                     shift=result.shift,
                     box=box(mask, result.shift),
                 )
-                if not thing.flagged_ms and _is_obstruction(thing):
+                wary = is_wary(lessons, old.camera, thing.box, taken_ms)
+                if not thing.flagged_ms and not thing.quiet and _is_obstruction(thing, wary):
                     thing.flagged_ms = taken_ms
                     log.info(
                         "possible obstruction found",

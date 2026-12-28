@@ -1,29 +1,29 @@
 {message}
-<h1>Delete your ClearPath account</h1>
+<h1>[[Delete your ClearPath account]]</h1>
 <section class="card">
-  <h2>What will be deleted right away</h2>
+  <h2>[[What will be deleted right away]]</h2>
   <ul class="ticks">
-    <li>{check}<span>Your saved pictures and walking route</span></li>
-    <li>{check}<span>Your history of possible obstructions</span></li>
-    <li>{check}<span>Your settings, and any email addresses or tasks</span></li>
-    <li>{check}<span>Access for anyone you invited</span></li>
-    <li>{check}<span>ClearPath's access to your Ring camera</span></li>
+    <li>{check}<span>[[Your saved pictures and walking route]]</span></li>
+    <li>{check}<span>[[Your history of possible obstructions]]</span></li>
+    <li>{check}<span>[[Your settings, and any email addresses or tasks]]</span></li>
+    <li>{check}<span>[[Access for anyone you invited]]</span></li>
+    <li>{check}<span>[[ClearPath's access to your Ring camera]]</span></li>
   </ul>
-  <p class="hint">You're signed in as {account}. Your Ring account and your Ring recordings are not affected.</p>
+  <p class="hint">[[You're signed in as {account}. Your Ring account and your Ring recordings are not affected.]]</p>
 </section>
 <section class="card">
-  <h2>This can't be undone</h2>
+  <h2>[[This can't be undone]]</h2>
   <form method="post" action="/account/delete">
     <label class="check"><input type="checkbox" name="confirm" value="yes" required>
-      <span>I understand that everything will be deleted for good.</span></label>
+      <span>[[I understand that everything will be deleted for good.]]</span></label>
     <div class="actions">
-      <a class="button secondary" href="/settings">Keep my account</a>
-      <button class="danger">Delete my account</button>
+      <a class="button secondary" href="/settings">[[Keep my account]]</a>
+      <button class="danger">[[Delete my account]]</button>
     </div>
   </form>
 </section>
 <details>
-  <summary>What is kept, and for how long</summary>
-  <p>Backups and technical logs clear themselves within 30 days. For 2 years we keep a record that a deletion
-  was asked for and finished. It has the dates and a scrambled code, not your name or email address.</p>
+  <summary>[[What is kept, and for how long]]</summary>
+  <p>[[Backups and technical logs clear themselves within 30 days. For 2 years we keep a record that a deletion
+  was asked for and finished. It has the dates and a scrambled code, not your name or email address.]]</p>
 </details>

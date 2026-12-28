@@ -138,7 +138,7 @@ def test_history_belongs_to_the_signed_in_account():
     add_finding(home, int(time.time() * 1000))
     [entry] = jane.get("/api/history").json()["findings"]
     assert entry["id"] == "1-a" and entry["ended_ms"] is None
-    assert bob.get("/api/history").json() == {"findings": []}
+    assert bob.get("/api/history").json() == {"since_ms": None, "findings": []}
     assert home.browser().get("/api/history").status_code == 401
 
 

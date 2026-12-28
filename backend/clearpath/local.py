@@ -23,6 +23,7 @@ from .config import RingCredentials, load_ring_credentials, load_settings
 from .emails import Email, MemoryEmailSender
 from .events import MemoryEventQueue
 from .images import MemoryImageStore, image_key
+from .push import MemoryPushSender
 from .ring_client import RingClient
 from .sessions import sign_in
 from .store import MemoryStore, TokenRecord
@@ -47,6 +48,7 @@ def create_local_app(sample_pictures: str | None) -> FastAPI:
             creds=creds,
             images=images,
             emails=PrintingEmailSender(),
+            push=MemoryPushSender(),
             base_url=f"http://localhost:{os.environ.get('PORT', '8000')}",
         )
     )

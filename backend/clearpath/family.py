@@ -2,10 +2,10 @@
 
 Ring doesn't let shared users connect apps, so family can't sign in the way the resident
 does. The resident makes a link that works once, for one named person. Opening it and
-pressing Join signs that browser in with a cookie of its own:
+pressing Join signs that browser in with a cookie of its own, which can hold several homes:
 
   resident  __Host-clearpath          sessions.current_session
-  family    __Host-clearpath-family   current_family_session, below
+  family    __Host-clearpath-family   current_homes, below
 
 Neither is accepted in place of the other, so nothing written for the resident can be
 reached by family. Every family request reads the member again, so removing someone or
@@ -27,6 +27,8 @@ from dataclasses import dataclass, replace
 
 from fastapi import Request, Response
 
+from .i18n import remember_language, t
+from .sessions import forget_devices
 from .store import FINDING_DAYS, Finding, Member, Store, Task
 
 COOKIE = "__Host-clearpath-family"
@@ -34,6 +36,10 @@ SESSION_SECONDS = 90 * 24 * 60 * 60  # counted from the last visit
 INVITE_SECONDS = 7 * 24 * 60 * 60
 MAX_MEMBERS = 10
 MAX_INVITE_EMAILS_A_DAY = 20
+# Homes one browser can be signed in to. Browsers drop a cookie over 4,096 bytes.
+MAX_HOMES = 20
+MAX_COOKIE = 3800
+_SEPARATOR = "~"
 
 RESIDENT = ""  # Task.by when the resident did it
 
@@ -42,7 +48,7 @@ RESIDENT = ""  # Task.by when the resident did it
 class FamilySession:
     member: Member
     token_hash: str
-    cookie: str
+    entry: str  # its part of the cookie
 
 
 def _hash(token: str) -> str:
@@ -122,53 +128,119 @@ def look_at_invite(store: Store, token: str) -> Member | None:
     return member
 
 
-def join(store: Store, response: Response, token: str) -> Member | None:
-    """Use the invitation up and sign this browser in."""
-    if look_at_invite(store, token) is None:
+def join(store: Store, request: Request, response: Response, token: str) -> Member | None:
+    """Use the invitation up and sign this browser in, next to the homes it's already signed in to.
+    Raises HomesFull, with the invitation still unused, if there's no room."""
+    invited = look_at_invite(store, token)
+    if invited is None:
         return None
+    plan = _plan(store, request, [invited])
     account_id, member_id, secret = unpack(token, 2)
     member = store.accept_invite(account_id, member_id, _hash(secret))
     if member is None:  # someone else used it, or the resident removed them, a moment ago
         return None
-    session = secrets.token_urlsafe(32)
-    store.put_family_session(account_id, member_id, _hash(session), SESSION_SECONDS)
-    _set_cookie(response, pack(account_id, session))
+    _carry_out(store, response, plan)
     return member
+
+
+def sign_in(store: Store, request: Request, response: Response, members: list[Member]) -> None:
+    """Sign this browser in as people who have joined already, next to its other homes. May raise HomesFull."""
+    _carry_out(store, response, _plan(store, request, members))
+
+
+@dataclass(frozen=True)
+class _Plan:
+    new: list[tuple[Member, str]]  # with the token of each new sign-in
+    replaced: list[FamilySession]
+    entries: list[str]
+
+
+def _plan(store: Store, request: Request, members: list[Member]) -> _Plan:
+    """What signing in would change. Raises HomesFull while nothing has changed yet."""
+    homes = current_homes(store, request)
+    accounts = {m.account_id for m in members}
+    kept = [h.entry for h in homes if h.member.account_id not in accounts]
+    new = [(m, secrets.token_urlsafe(32)) for m in members]
+    entries = [*kept, *(pack(m.account_id, token) for m, token in new)]
+    if len(entries) > MAX_HOMES or len(_SEPARATOR.join(entries)) > MAX_COOKIE:
+        raise HomesFull
+    return _Plan(new, [h for h in homes if h.member.account_id in accounts], entries)
+
+
+def _carry_out(store: Store, response: Response, plan: _Plan) -> None:
+    for member, token in plan.new:
+        store.put_family_session(member.account_id, member.member_id, _hash(token), SESSION_SECONDS)
+    for home in plan.replaced:
+        store.delete_family_session(home.member.account_id, home.token_hash)
+    _set_cookie(response, plan.entries)
 
 
 # ── Staying signed in ──────────────────────────────────────────────────────
 
+# One person can help in several homes: a caregiver, or someone with two parents who live apart.
+# Every home invites them separately, so the cookie has one entry for each, and losing one says
+# nothing about the others. Pages name a home by the member id this person has there.
 
-def _set_cookie(response: Response, value: str) -> None:
+
+class HomesFull(Exception):
+    """This browser can't be signed in to more homes."""
+
+
+def _set_cookie(response: Response, entries: list[str]) -> None:
+    if not entries:
+        response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+        return
+    value = _SEPARATOR.join(entries)
     response.set_cookie(
         COOKIE, value, max_age=SESSION_SECONDS, path="/", secure=True, httponly=True, samesite="lax"
     )
 
 
-def current_family_session(store: Store, request: Request) -> FamilySession | None:
-    """The signed-in family member, or None. They must still be on the list and the account still linked."""
-    cookie = request.cookies.get(COOKIE)
-    parts = unpack(cookie, 1) if cookie else None
-    if not cookie or parts is None:
+def _open(store: Store, entry: str) -> FamilySession | None:
+    parts = unpack(entry, 1)
+    if parts is None:
         return None
     account_id, token = parts
     member_id = store.family_session_member(account_id, _hash(token))
     member = store.get_member(account_id, member_id) if member_id else None
     if member is None or store.get_linked(account_id) is None:
         return None
-    return FamilySession(member, _hash(token), cookie)
+    return FamilySession(member, _hash(token), entry)
 
 
-def renew(store: Store, response: Response, session: FamilySession) -> None:
-    member = session.member
-    store.put_family_session(member.account_id, member.member_id, session.token_hash, SESSION_SECONDS)
-    _set_cookie(response, session.cookie)
+def current_homes(store: Store, request: Request) -> list[FamilySession]:
+    """Every home this browser may see now. In each, the person must still be on the list and the
+    account still linked."""
+    entries = request.cookies.get(COOKIE, "").split(_SEPARATOR)[:MAX_HOMES]
+    return [home for entry in entries if (home := _open(store, entry))]
 
 
-def sign_out(store: Store, response: Response, session: FamilySession | None) -> None:
-    if session:
-        store.delete_family_session(session.member.account_id, session.token_hash)
-    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+def current_family_session(store: Store, request: Request, home: str = "") -> FamilySession | None:
+    """One of those homes, by member id. The id can be left out when there is only one."""
+    homes = current_homes(store, request)
+    if not home:
+        return homes[0] if len(homes) == 1 else None
+    return next((h for h in homes if h.member.member_id == home), None)
+
+
+def renew(store: Store, response: Response, homes: list[FamilySession]) -> None:
+    for home in homes:
+        store.put_family_session(home.member.account_id, home.member.member_id, home.token_hash, SESSION_SECONDS)
+        remember_language(store, home.member.account_id, home.member.member_id)
+    _set_cookie(response, [h.entry for h in homes])
+
+
+def sign_out(store: Store, response: Response, homes: list[FamilySession]) -> None:
+    for home in homes:
+        store.delete_family_session(home.member.account_id, home.token_hash)
+        forget_devices(store, home.member.account_id, home.member.member_id, home.token_hash)
+    _set_cookie(response, [])
+
+
+def leave(store: Store, request: Request, response: Response, member: Member) -> None:
+    others = [h for h in current_homes(store, request) if h.member.account_id != member.account_id]
+    store.remove_member(member.account_id, member.member_id)
+    _set_cookie(response, [h.entry for h in others])
 
 
 # ── Tasks ──────────────────────────────────────────────────────────────────
@@ -202,20 +274,20 @@ def task_view(finding: Finding, task: Task | None, member_ids: Iterable[str]) ->
 def change_task(store: Store, finding: Finding, action: str, by: str) -> TaskView:
     """`action` is handle, release or resolve. `by` is a member id, or RESIDENT."""
     if finding.ended_ms:
-        raise TaskConflict("This spot already looks clear again.")
+        raise TaskConflict(t("This spot already looks clear again."))
     members = {m.member_id: m for m in store.list_members(finding.account_id)}
     for _ in range(3):  # two people can press at the same time
         task = store.get_task(finding.account_id, finding.id)
         now = task_view(finding, task, members)
         if now.state == "resolved":
-            raise TaskConflict("Someone already marked this as moved. ClearPath will check the next picture.")
+            raise TaskConflict(t("Someone already marked this as moved. ClearPath will check the next picture."))
         if action == "handle" and now.state == "handling":
             if now.by == by:
                 return now
-            name = members[now.by].name if now.by in members else "The resident"
-            raise TaskConflict(f"{name} is already taking care of this.")
+            name = members[now.by].name if now.by in members else t("The resident")
+            raise TaskConflict(t("{name} is already taking care of this.", name=name))
         if action == "release" and (now.state != "handling" or by not in (now.by, RESIDENT)):
-            raise TaskConflict("You're not the one taking care of this right now.")
+            raise TaskConflict(t("You're not the one taking care of this right now."))
         version = task.version if task else 0
         new = Task(
             account_id=finding.account_id,
@@ -230,4 +302,4 @@ def change_task(store: Store, finding: Finding, action: str, by: str) -> TaskVie
         )
         if store.put_task(new, expected_version=version):
             return task_view(finding, new, members)
-    raise TaskConflict("Someone else changed this at the same moment. Please try again.")
+    raise TaskConflict(t("Someone else changed this at the same moment. Please try again."))

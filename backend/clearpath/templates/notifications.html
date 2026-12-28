@@ -1,0 +1,34 @@
+<p id="message" role="alert" hidden></p>
+<section id="loading"><p class="hint">[[Loading…]]</p></section>
+
+<section id="home" hidden>
+  <h1 tabindex="-1">[[Phone and reminders]]</h1>
+  <h2>[[This device]]</h2>
+  <div class="card" id="device"></div>
+
+  <h2>[[What you'd like to hear about]]</h2>
+  <form class="card" id="choices">
+    <label class="check"><input type="checkbox" id="alerts"><span><strong>[[Possible obstructions]]</strong>
+      <span class="hint">[[On your devices, at most once a day. Nothing between 9 PM and 8 AM: it waits until morning.]]</span></span></label>
+    <label class="check"><input type="checkbox" id="bedtime"><span><strong>[[Bedtime check]]</strong>
+      <span class="hint">[[What the newest picture of the route showed, before the lights go out.]]</span></span></label>
+    <label class="field" id="time-field">[[Time]] <select id="bedtime-at"></select></label>
+    <label class="check"><input type="checkbox" id="weekly"><span><strong>[[Weekly summary]]</strong>
+      <span class="hint" id="weekly-hint"></span></span></label>
+  </form>
+  <p id="see-week"><a href="week">[[See the last 7 days now]]</a></p>
+
+  <div id="turns-part" hidden>
+    <h2>[[If nobody takes care of it]]</h2>
+    <form class="card" id="turns">
+      <fieldset><legend>[[When something may be in the way, tell family]]</legend><div id="turn-hours"></div></fieldset>
+      <div id="order-part">
+        <p>[[Who hears first. The next person hears only if nobody has said they'll take care of it. Nights don't count.]]</p>
+        <ol id="order" class="rows"></ol>
+      </div>
+      <p class="hint">[[Each person turns on their own alerts. Your own alerts don't wait for a turn.]]</p>
+    </form>
+  </div>
+
+  <div class="actions"><a class="button secondary" id="another" href="device-code">[[Use another device]]</a></div>
+</section>

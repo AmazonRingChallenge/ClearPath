@@ -12,6 +12,7 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 | `backend/tests/` | pytest suite (Ring is mocked; DynamoDB is mocked with moto) |
 | `infra/` | AWS CDK (Python): HTTP API, Lambdas, DynamoDB, SQS, Secrets Manager, daily refresh |
 | `scripts/ring_images.py` | Lists devices and saves the latest image from each camera |
+| `scripts/words.py` | Lists texts a language is missing, or starts a new language |
 | `scripts/build_lambda.sh` | Builds the Lambda bundle into `backend/dist` (no Docker) |
 
 ## Architecture
@@ -65,11 +66,43 @@ There is no password. Finishing account linking proves which Ring account the re
 | Address | What it shows |
 |---|---|
 | `/` | How the route is now and what needs attention. Signed out: what ClearPath is |
-| `/routes` | The walking route: mark it, see what's on it, manage clear pictures |
-| `/history` | What was flagged each day, when, and when it cleared |
+| `/setup`, `/setup/done` | Guided setup: a welcome, then `/routes` and `/alerts` with a progress bar above them, then what is on and what is left |
+| `/routes` | The walking routes: mark them, see what's on them, manage clear pictures, name cameras or stop using one |
+| `/history` | What was flagged each day, when, and when it cleared, with a calendar to pick a day from |
+| `/learned` | What ClearPath learned from "This was wrong", and how to undo it |
 | `/settings` | Links to the other settings pages, the account, signing out |
+| `/display` | Language, text size, light or dark, simple view. No sign-in needed |
+| `/install` | How to add ClearPath to a phone's home screen. No sign-in needed |
 
 They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The logo is `logo.svg` (house and name), `mark.svg` (house only, for the browser tab), `touch-icon.png` (phone home screen) and `logo-email.png` (emails, a slightly darker orange for their light background). The font (Figtree, SIL Open Font License) is served from here, so no page contacts another site. `effects.js` adds the light under the cursor and the bubbles on a press; pages work without it, and it stays still for people who ask their device for less motion.
+
+**Display choices** (`display.py`) are kept in a cookie on the device. `ViewMiddleware` reads it and `render()` puts them on `<html>`, so every page follows them. Dark is the default. In new styles use the colour variables at the top of `app.css`, which both modes define. Simple view shows one status and one button on the home page and hides the menu.
+
+**Guided setup** (`setup.py`) stores nothing. A cookie says someone is in setup, `render()` then adds the bar to the pages in `SETUP_PAGES`, and opening the home page ends it.
+
+**Live updates**: while the home page is on screen, `live.js` asks `/api/changes` every 20 seconds (every minute after 10 minutes) and reloads the data when the answer differs.
+
+**Days clear** counts calendar days since the last finding ended, or since the first route was saved (`first_saved_at`). A finding the resident dismissed doesn't count. It shows only while the newest check is clear. A green dot in the calendar means nothing was flagged that day, not that a picture was checked.
+
+**Before and after** (`compare.js`) shows the approved clear picture next to the newest one. Family members don't get it, because they aren't given the approved pictures.
+
+### Languages
+
+ClearPath speaks English and Spanish: pages, emails and notifications (`i18n.py`). The English text in the code is also the key, so there are no separate names to look up:
+
+- Python and JavaScript: `t("Hello, {name}", name=name)`. For text at the top of a Python module, mark it with `later("…")` and call `t()` when showing it.
+- Templates: `[[Hello]]`.
+- The other languages are in `static/words-<language>.json`. `words` maps English to the translation. `fixes` holds small corrections made after the blanks are filled in, such as "a las 1:" to "a la 1:".
+
+A text with no translation shows in English. `tests/test_languages.py` fails when one is missing or its `{blanks}` differ.
+
+**Which language**: the one the person picked (a cookie, set from the link at the bottom of each page or on `/display`), else the one their phone or browser asks for, else English. Emails and notifications are written later, with no browser to ask, so each person's language is also stored with their notification settings: on their first visit, and again whenever they pick one. Code that writes to someone wraps it in `with speaking(language)`.
+
+**Stored values stay in English**: object names and made-up route names are translated only when shown. Names people typed are never translated.
+
+**After changing or adding a text**, run `python scripts/words.py` to see what needs translating.
+
+**To add a language**, for example French: add `"fr": "Français"` to `LANGUAGES` in `i18n.py`, run `python scripts/words.py fr` to create the file, fill it in, and have a native speaker read it. This works for languages written left to right with one singular and one plural form. Others need changes in `i18n.py` first.
 
 ### Family access
 
@@ -82,9 +115,11 @@ Ring doesn't let shared users connect apps, so people the resident invites sign 
 What keeps the two kinds of sign-in apart:
 
 - Family has its own cookie (`__Host-clearpath-family`) and its own addresses, `/shared` and `/api/shared`. The resident's pages accept only the resident's cookie.
-- Family requests name a finding, never an account or camera. The only picture they can get is the newest one of a current finding, on a camera shared with them, if pictures are on.
+- Family requests name a finding, never an account or camera (and a home only by the id described below). The only picture they can get is the newest one of a current finding, on a camera shared with them, if pictures are on.
 - Every request reads the member again, so removing someone or changing what they see works from their next click. Removing ClearPath in Ring signs everyone out.
 - Only hashes of links and cookies are stored. The name, and the email address if given, are deleted when the person is removed or leaves.
+
+**Several homes.** Someone can help in up to 20 homes in one browser, such as a caregiver or a home-care agency. Each home invites them separately and can remove them without touching the others. The cookie has one entry per home, and `/shared` lists the homes with those that need a look first. Requests say which home with `?home=`, the person's member id there, which works only if the cookie has an entry for it. An email address confirmed in one home counts for the others.
 
 **Tasks.** Anyone with access can say they're taking care of a finding, or mark it as moved (`TASK#<finding id>`). That never closes the finding: only a picture that shows the route clear does. If a later picture still shows the thing, it's open again. The home page shows the same status to the resident once someone has joined.
 
@@ -96,18 +131,22 @@ What keeps the two kinds of sign-in apart:
 
 - The approved picture is copied to `reference/<account>/<camera>/<time taken in ms>.jpg`, which the 7-day rule must not cover. If the bucket's rule would delete it, the Api Lambda logs an error saying so.
 - The route is stored as a polygon of 3 to 20 corners. Each corner is a share (0 to 1) of the picture's width and height. The top 12% is off limits because Ring's watermark covers its corners.
-- Each camera has one route. Saving again replaces the route and deletes the picture it used if that changed.
+- A camera can have several routes, and a home several cameras. Saving a route again replaces it and deletes the picture it used if that changed, unless another route on the camera uses the same one.
+- Everything saved for a route is under its key: the camera for the first route, `<camera>#<route id>` for the others (`store.route_key`). Routes from before there could be several keep their key, so upgrading needs no change to the data.
+- `places.py` says what a route is called in the app and in emails, such as "Hallway, Bed to bathroom".
+- `limits.py` has the only limits: 20 routes, 5 on one camera. To give plans different limits, decide there from the account. A lower limit stops new routes and never removes any.
+- When the resident stops using a camera, its pictures and routes are deleted, nobody they invited sees it any more, and the worker fetches nothing from it.
 - The resident can approve up to 4 more clear pictures of the same route (`POST /api/clear`), for light that makes the floor look different: a door open, a lamp on, night vision. This also dismisses a false alarm. Approving a blocked picture would hide the thing in it, so the page asks what they see first, and `POST /api/clear/remove` takes an approval back.
 
 ### Obstruction detection
 
-After a picture is saved, the worker compares it with the approved ones and remembers what is new on the route. It all runs in the worker with numpy and Pillow: no picture goes to another service, nothing is learned from pictures, and nothing looks for people or faces.
+After a picture is saved, the worker compares it with the approved ones and remembers what is new on the route. It all runs in the worker with numpy and Pillow: no picture goes to another service, nothing is trained on pictures, and nothing looks for faces or tries to tell who someone is.
 
 **One picture** (`detection.py`). The two pictures are lined up, in case the camera was nudged. Then it looks for hard edges, in brightness or colour, that no approved picture has. Groups of them count if they are at least 12% as wide as the route at that spot. They don't count if the floor's own pattern and colour still show through, which means a shadow or a patch of light. A picture that is too dark, in night vision without an approved night picture, or from a different view isn't compared, and changes nothing.
 
 **Over time** (`obstructions.py`). Pictures only arrive with motion, seconds or hours apart, and often with a person in them. Something becomes a *possible obstruction* when the same spot looks the same in 3 pictures at least a minute apart that span at least 10 minutes. Someone passing by looks different each time. It goes away when the spot looks like an approved picture again. If someone is in front of it, nothing changes.
 
-The findings are kept per route in DynamoDB (`WATCH#<camera>`): the spots and times, no pictures. They start again when the route or its approved pictures change. `/routes` shows them. `route checked`, `possible obstruction found` and `possible obstruction gone` appear in the worker's logs.
+The findings are kept per route in DynamoDB (`WATCH#<route key>`): the spots and times, no pictures. They start again when the route or its approved pictures change. `/routes` shows them. `route checked`, `possible obstruction found` and `possible obstruction gone` appear in the worker's logs.
 
 **History.** Each possible obstruction is also saved on its own (`FINDING#<id>`, `store.Finding`): the spot and the times it was first seen, flagged, last seen and ended. It ends when a picture shows the route clear, when the resident says nothing was there, or when the route or its clear pictures change. It's deleted 30 days after that (`FINDING_DAYS`), through the table's `ttl`.
 
@@ -116,7 +155,21 @@ Limits to know about:
 - Things nearly the same colour as the floor, or in strong glare, can be missed.
 - A big change in light can look like something new until a clear picture in that light is approved.
 - In a quiet hallway it can take hours to get 3 pictures.
-- It says that something is there, not what it is.
+- The name can be wrong or missing; see below.
+
+### Names, mistakes and habits
+
+**Names** (`naming.py`). When something is flagged, the worker also says what it looks like: "Possible obstruction: laundry basket". It uses a small network that Google trained on public pictures (ViT Ti/16, ImageNet-21k, Apache 2.0), cut down by `scripts/build_object_names.py` to `object_names.npz` (9.5 MB) and run in numpy. No picture leaves the account. It adds about 0.3 seconds and 120 MB of memory to a check that flags something. The names, and the words around them, are in `things.py`.
+
+On 1,787 public photos of household things, shrunk to the size things have on a hallway floor, it named about half, and 94% of the names it gave were right. When it isn't sure it says "Possible obstruction", as before. Those weren't pictures from Ring cameras, and it hasn't been measured on those yet. It isn't meant for people or pets, but on 320 photos of them it named a thing 11 times, mostly the shoes someone wore.
+
+Every message says "looks like" or "may be". People the resident invited see the name too, also when they don't get pictures.
+
+**"This was wrong"** (`learning.py`, `learning_pages.py`). The resident can say that nothing was there, that it belongs there, or that it's something else. ClearPath keeps the spot and 192 numbers for how it looked, and stays quiet about that spot while it looks the same. Something that looks different there is still pointed out. In a test with 160 photos, the same thing in other light was recognised 93% of the time, and something new put on the spot was missed 18% of the time (`SAME_LOOK`). After two false alarms in one spot within 90 days, something new there needs 6 pictures over an hour instead of 3 over 10 minutes. `/learned` lists what was learned, and each one can be taken back. Nothing is trained, and one home never changes another.
+
+**Habits**. When the same kind of thing was flagged on 3 separate occasions in 30 days, or an unnamed one in the same spot 4 times, the home page gives a tip: "Shoes have been on your walking route 4 times in the last 30 days. Would a shoe rack or a tray by the door help?" There are at most two at a time, and "Not now" puts one away. Walkers and canes never give a tip.
+
+Lessons (`LESSON#<id>`) are kept until the resident takes them back or deletes the account. Names and looks are stored with the findings and go when those do.
 
 ### Email alerts
 
@@ -134,6 +187,24 @@ How it behaves:
 - **Unsubscribing** works without signing in, from the link in the email or the mail app's own button, with "once a week" offered too.
 
 In the SES sandbox, only addresses verified in the SES console can receive email, up to 200 a day. Sending to anyone else needs [production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html).
+
+### Phone notifications and reminders
+
+`/notifications` (and `/shared/notifications` for family) lets each person choose what they get. All of it is off until they turn it on:
+
+| What | When | How |
+|---|---|---|
+| Possible obstruction | At most once a day, never between 9 PM and 8 AM where they live | Notification (email alerts are separate) |
+| Bedtime check | Once a day, at a time they choose from 7 to 10:30 PM | Notification |
+| Weekly summary | Sunday evening | Email if they confirmed an address, otherwise a notification |
+
+- **Limits.** Ring's design guide says at most one routine email or text a day, with control over each type. The weekly summary and an alert never go to the same inbox on the same day; the later one waits.
+- **Family turns.** The resident can have family told one at a time, 2, 4 or 8 hours apart, in an order they choose (`turns.py`). It stops when someone says they'll take care of it. Nights don't count. People who haven't turned on alerts are skipped.
+- **Wording.** No message says a route is safe or clear. The bedtime check says what the newest usable picture showed, and says so when there is no picture from the last 6 hours. Family isn't told when that picture was taken, because it shows when someone was up.
+- **Sending** (`push.py`) uses Web Push, so there is no app store, account or cost per message. Apple, Google, Mozilla and Microsoft deliver the messages but can't read them. Our signing key is made on first use and kept in the table (`APP / PUSH_KEY`). If it's ever lost, everyone has to turn notifications on again.
+- **iPhones** only allow this for a site added to the Home Screen (iOS 16.4 or later). That copy may not share Safari's sign-in, so `/device-code` shows a code that works once, for 10 minutes, and `/code` accepts it.
+
+**The timer.** An EventBridge schedule runs the Worker Lambda every 15 minutes with this exact input: `{"clearpath": "reminders"}`. Without it, alerts still go out when a picture is checked, but there is no bedtime check, weekly summary or next turn, and an alert found at night waits for the next picture. `CLEARPATH_BASE_URL` must be set on the Api and Worker Lambdas; without it, notifications are off.
 
 ### Account deletion
 
@@ -214,5 +285,5 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
 - **Signing in on a second device means linking again.** Ring allows one link per account, so the resident has to remove ClearPath, which deletes their route, and connect again. Add another way to sign in, such as an emailed link, before launch.
-- **Not built yet:** naming the object.
+- **Object names haven't been measured on real Ring pictures.** Check them on staging before the listing mentions them.
 - **Custom domain**: staging uses the `execute-api` URL. Add a domain before certification so the URLs don't change between stacks.

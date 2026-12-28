@@ -2,12 +2,32 @@
 
 export const $ = (id) => document.getElementById(id);
 
+// ── Language (i18n.py explains how translation works) ────────────────────
+
+const language = document.documentElement.lang;
+const { words = {}, fixes = {} } =
+  language === "en" ? {} : await fetch(`/static/words-${language}.json`).then((res) => res.json()).catch(() => ({}));
+
+/** Dates the way the person's device writes them, if that is in the language of the page. */
+export const locale = navigator.languages.find((name) => name.split("-")[0] === language) ?? `${language}-US`;
+
+/** The text in the language of the page: t("Hello {name}", { name }). `text` has to be written out here, so scripts/words.py finds it. */
+export function t(text, values) {
+  const found = words[text] || text;
+  if (!values) return found;
+  const filled = found.replace(/\{(\w+)\}/g, (all, key) => values[key] ?? all);
+  return Object.entries(fixes).reduce((so, [wrong, right]) => so.replaceAll(wrong, right), filled);
+}
+
+/** "Hallway, Kitchen and Porch" */
+export const listed = (names) => new Intl.ListFormat(locale, { type: "conjunction" }).format(names);
+
 export async function api(path, options) {
   let res;
   try {
     res = await fetch(path, options);
   } catch {
-    throw new Error("ClearPath can't be reached. Check your internet connection and try again.");
+    throw new Error(t("ClearPath can't be reached. Check your internet connection and try again."));
   }
   if (res.status === 401) {
     location.reload(); // shows how to sign in
@@ -15,7 +35,7 @@ export async function api(path, options) {
   }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(typeof body.detail === "string" ? body.detail : "Something went wrong. Please try again.");
+    throw new Error(typeof body.detail === "string" ? body.detail : t("Something went wrong. Please try again."));
   }
   return body;
 }
@@ -59,24 +79,34 @@ export function say(text, kind = "bad") {
   if (text) el.scrollIntoView({ block: "nearest" });
 }
 
+/** Changes the page with a soft fade, where the browser can. */
+export function swap(change) {
+  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return change();
+  // Rejected when another change follows at once, or the tab is hidden. The change itself still happens.
+  document.startViewTransition(change).ready.catch(() => {});
+}
+
 // ── Dates ────────────────────────────────────────────────────────────────
 
 const midnight = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
 
+const daysAgo = (ms) => Math.round((midnight(new Date()) - midnight(new Date(ms))) / 86_400_000);
+
 /** "Today", "Yesterday" or "Thursday, December 24" */
 export function dayName(ms) {
-  const days = Math.round((midnight(new Date()) - midnight(new Date(ms))) / 86_400_000);
-  if (days === 0) return "Today";
-  if (days === 1) return "Yesterday";
-  return new Date(ms).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  if (daysAgo(ms) === 0) return t("Today");
+  if (daysAgo(ms) === 1) return t("Yesterday");
+  return new Date(ms).toLocaleDateString(locale, { weekday: "long", month: "long", day: "numeric" });
 }
 
-export const timeOf = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+export const timeOf = (ms) => new Date(ms).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
 
 /** "today at 7:14 PM", for the middle of a sentence */
 export function when(ms) {
-  const day = dayName(ms);
-  return `${day === "Today" || day === "Yesterday" ? day.toLowerCase() : day} at ${timeOf(ms)}`;
+  const time = timeOf(ms);
+  if (daysAgo(ms) === 0) return t("today at {time}", { time });
+  if (daysAgo(ms) === 1) return t("yesterday at {time}", { time });
+  return t("{day} at {time}", { day: dayName(ms), time });
 }
 
 export function sentence(text) {
@@ -92,7 +122,13 @@ export const svgPoints = (points) => points.map(([x, y]) => `${x * 100},${y * 10
 
 /** A camera picture with the route and a yellow box drawn on it, if given. */
 export function stage({ src, alt, route = null, box = null, onerror = null }) {
-  const el = element("div", { className: "stage" }, element("img", { alt, src, onerror }));
+  const el = element("div", { className: "stage loading" });
+  const done = () => el.classList.remove("loading");
+  const failed = (event) => {
+    done();
+    onerror?.(event);
+  };
+  el.append(element("img", { alt, src, draggable: false, onload: done, onerror: failed }));
   if (route) {
     const svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("viewBox", "0 0 100 100");
