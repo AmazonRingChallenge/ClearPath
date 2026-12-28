@@ -120,6 +120,7 @@ def test_choose_a_picture_and_save_a_route(home):
         home.add_picture("jane", taken_ms)
     assert jane.get("/api/cameras").json() == {
         "account": "j***e@example.com",
+        "refused": False,
         "cameras": [
             {
                 "id": CAMERA,

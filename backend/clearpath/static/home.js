@@ -5,7 +5,7 @@ import { clearPicture, compare } from "./compare.js";
 import { addDays, daysBetween, dayState, quietSince } from "./days.js";
 import { live } from "./live.js";
 import { wrong } from "./mistake.js";
-import { outOfTouch, routeState } from "./route-state.js";
+import { outOfTouch, refused, routeState } from "./route-state.js";
 import { obstruction, taskTag, taskText, thing, thingIcon } from "./tasks.js";
 
 const SIGNS = { clear: "check", attention: "alert", problem: "camera", setup: "route", waiting: "history" };
@@ -16,8 +16,8 @@ const URGENCY = ["attention", "problem", "setup", "waiting", "clear"]; // worst 
 const link = (text, href, className = "") => element("a", { className: `button ${className}`, href }, text);
 
 /** Where to go about a route that can't be checked. */
-const problemLink = (state, { camera, route }) =>
-  state.moved ? link(t("Update the route"), `${routeLink(camera, route)}&update=1`) : link(t("Go to the route"), "/routes");
+const problemLink = (state, { camera, route } = {}) =>
+  state.refused ? link(t("Help"), "/support", "secondary") : state.moved ? link(t("Update the route"), `${routeLink(camera, route)}&update=1`) : link(t("Go to the route"), "/routes");
 
 const routeLink = (camera, route) => `/routes#${new URLSearchParams({ camera: camera.id, route: route.id })}`;
 
@@ -86,13 +86,17 @@ function viewCard({ camera, route, state }) {
 }
 
 /** Before there is a route: what setting one up takes. */
+/** A made-up home, for someone who hasn't marked a route yet (sample.py). */
+const sampleHome = () =>
+  element("form", { method: "post", action: "/sample" }, element("button", { className: "secondary" }, t("Open the sample home")));
+
 function setupCard() {
   const steps = [t("Choose a picture"), t("Draw your route"), t("Turn on alerts")];
   return element(
     "section",
     { className: "card" },
     element("ol", { className: "steps" }, ...steps.map((step) => element("li", {}, step))),
-    element("div", { className: "actions" }, link(t("Start setup"), "/setup")),
+    element("div", { className: "actions" }, link(t("Start setup"), "/setup"), sampleHome()),
   );
 }
 
@@ -324,12 +328,14 @@ async function show() {
 const answers = () => JSON.stringify([silentSince, latest[0].cameras.map((c) => c.routes.map((route) => routeState({ route })))]);
 
 function draw() {
-  const [{ cameras }, { findings, since_ms, home }, family, { habits }] = latest;
+  const [{ cameras, refused: cutOff }, { findings, since_ms, home }, family, { habits }] = latest;
   shown = answers();
   const places = cameras.flatMap((camera) => camera.routes.map((route) => ({ camera, route, state: routeState({ route }) })));
   const states = [...places].sort((a, b) => URGENCY.indexOf(a.state.kind) - URGENCY.indexOf(b.state.kind));
   const [first] = states;
   let state = first ? overall(states) : routeState({ route: null });
+  const urgent = state.kind === "attention";
+  if (cutOff && !urgent) state = refused();
   const cleared = justCleared(findings, home) && state.kind === "clear";
   if (state.kind !== "attention") pictureOpen = false;
   if (SIMPLE) {
@@ -344,6 +350,8 @@ function draw() {
   if (silentSince) state = outOfTouch(state, silentSince);
   const top = [headline(state)];
   if (state.kind === "problem") top.push(element("div", { className: "actions" }, problemLink(state, first)));
+  if (state.quiet) top.push(element("div", { className: "actions" }, link(t("Why are there no pictures?"), "/support#no-pictures", "secondary")));
+  if (cutOff && urgent) top.push(element("p", { className: "note attention" }, element("strong", {}, `${refused().title}. `), refused().text));
   if (cleared) top.push(element("p", { className: "note" }, t("The spot that was flagged looks clear again.")));
   const parts = [];
   if (!first) parts.push(setupCard());

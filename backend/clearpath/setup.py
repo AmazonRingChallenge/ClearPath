@@ -39,7 +39,7 @@ def create_router(store: Store) -> APIRouter:
         body = load("setup.html").replace("{start}", "/alerts" if has_route else "/routes")
         body = body.replace("{label}", t("Continue with alerts") if has_route else t("Start"))
         body = body.replace("{done}", ' class="done"' if has_route else "")
-        response = render(t("Set up ClearPath"), body)
+        response = render(t("Set up ClearPath"), body if has_route else body + load("sample-offer.html"))
         # Until the browser closes, so an unfinished setup doesn't follow anyone around.
         response.set_cookie(SETUP_COOKIE, "1", path="/", secure=True, httponly=True, samesite="lax")
         renew(store, response, session)

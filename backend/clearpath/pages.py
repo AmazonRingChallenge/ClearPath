@@ -37,6 +37,7 @@ from starlette.routing import Match
 from .emails import NOT_MEDICAL
 from .i18n import COOKIE as LANGUAGE_COOKIE
 from .i18n import DEFAULT, LANGUAGES, current_language, later, pick_language, set_language, t
+from .sessions import in_sample
 
 STATIC_DIR = Path(__file__).parent / "static"
 TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -294,6 +295,8 @@ def render(
         way_back = "" if active == "home" else f'<a class="button secondary" href="/">{icon("home")}{t("Home")}</a>'
     classes = " ".join(name for name, on in (("has-tabs", nav), ("wide", wide)) if on)
     script_tags = "".join(f'<script type="module" src="/static/{name}?v={_VERSION}"></script>' for name in ("effects.js", "language.js", "tidy.js", *scripts))
+    # Someone in a sample home can also help in a real one, on pages of its own.
+    banner = "" if view.path.startswith(("/shared", "/join")) or not in_sample() else _sample_banner()
     if (language := current_language()) != DEFAULT:  # so app.js doesn't have to wait long for it
         script_tags += f'<link rel="preload" href="/static/words-{language}.json" as="fetch" crossorigin>'
     page = f"""<!DOCTYPE html>
@@ -316,7 +319,7 @@ def render(
 {_nav(nav, active) if nav else way_back}
 </header>
 <main id="main">
-{back}
+{banner}{back}
 {f'<noscript><p class="note">{t("This page needs JavaScript. Please turn it on and reload.")}</p></noscript>' if scripts else ""}
 {before}
 {body}
@@ -328,6 +331,14 @@ def render(
 </body>
 </html>"""
     return HTMLResponse(page, status_code=status, headers=PAGE_HEADERS)
+
+
+def _sample_banner() -> str:
+    """On every page of a sample home, so nobody takes it for their own."""
+    return f"""<form class="note sample" method="post" action="/sample/leave"><span><strong>{t("Sample home")}</strong><br>
+{t("Everything here is made up, so try any button. Your own home isn't touched.")}</span>
+<button class="secondary">{t("Leave the sample")}</button></form>
+"""
 
 
 def signed_out() -> HTMLResponse:

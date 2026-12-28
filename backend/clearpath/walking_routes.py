@@ -3,7 +3,7 @@
   GET  /routes          the page
   POST /sign-out
   GET  /api/cameras     each camera's name, saved pictures and routes
-  GET  /api/cameras/ring    the cameras on the Ring account, to choose from
+  GET  /api/cameras/ring    the cameras Ring lets ClearPath see, what they are called there, and which are online
   POST /api/camera      choose a camera, rename it, or turn it off or on
   GET  /api/picture     one saved picture
   GET  /api/reference   an approved picture
@@ -45,18 +45,19 @@ from .family import clean_name
 from .i18n import later, t
 from .detection import UnreadablePicture
 from .images import ImageStore, camera_id
+from . import sample
 from .limits import NEW_VIEW, Limiter, limits_for
 from .locks import EDIT, held
 from .locks import NEW_VIEW as NEW_VIEW_LOCK
 from .locks import Busy
 from .new_view import Scene, suggest, where_now
 from .pages import NAV, PRIVATE, load, render, signed_out
-from .places import DEFAULT_ROUTE, Places, end_findings, forget_route, shown
+from .places import DEFAULT_ROUTE, Places, end_findings, forget_camera, forget_route, shown
 from .ring_client import RelinkRequired, RingClient, RingError
 from .sessions import Session, current_session, renew, session_required, sign_out
-from .store import FIRST_ROUTE, Camera, RouteWatch, Store, WalkingRoute
+from .store import FIRST_ROUTE, Camera, RouteWatch, Store, WalkingRoute, is_sample
 from .things import phrase
-from .tokens import get_valid_auth
+from .tokens import ask_ring
 
 log = logging.getLogger(__name__)
 
@@ -273,7 +274,7 @@ def create_router(store: Store, images: ImageStore | None, ring: RingClient, lim
         session = current_session(store, request)
         if session is None:
             return signed_out()
-        response = render(t("Walking route"), load("routes.html"), active="route", nav=NAV, scripts=["routes.js"])
+        response = render(t("Walking route"), load("routes.html").replace("{camera_help}", load("camera-help.html")), active="route", nav=NAV, scripts=["routes.js"])
         renew(store, response, session)
         return response
 
@@ -295,6 +296,7 @@ def create_router(store: Store, images: ImageStore | None, ring: RingClient, lim
         off = {c for c in places.cameras if any(choice.off for choice in choices_about(c, places.choices))}
         return {
             "account": session.account.account_identifier,
+            "refused": bool(session.account.refused_at),  # Ring no longer lets ClearPath in
             "cameras": [
                 {
                     "id": camera,
@@ -323,25 +325,41 @@ def create_router(store: Store, images: ImageStore | None, ring: RingClient, lim
         parts = {device_of(c) for c in places.cameras if "/" in c}
         return [c for c in places.cameras if c not in parts or places.on(c)]
 
-    def ring_cameras(account_id: str) -> dict[str, str]:
-        """Camera ids and their names in the Ring app."""
+    def ring_cameras(account_id: str) -> dict[str, dict]:
+        """By camera id: the name in the Ring app, and how the camera is doing now."""
+        if is_sample(account_id):
+            return sample.cameras()
         try:
-            devices = ring.list_devices(get_valid_auth(store, ring, account_id))
+            devices = ask_ring(store, ring, account_id, ring.list_devices)
         except RelinkRequired:
             raise HTTPException(409, t("Ring no longer lets ClearPath in. Please connect ClearPath again in the Ring app.")) from None
         except (RingError, httpx.HTTPError, TimeoutError) as exc:
             log.warning("no list of cameras from Ring", extra={"account_id": account_id, "reason": str(exc)})
             raise HTTPException(502, t("Ring didn't answer. Please try again in a few minutes.")) from None
-        return {camera_id(str(d["id"])): clean_name(str(d["name"] or "")) or "" for d in devices if d["has_camera"]}
+        return {
+            camera_id(str(d["id"])): {
+                "name": clean_name(str(d["name"] or "")) or "",
+                "online": d["online"] if isinstance(d["online"], bool) else None,  # None: Ring didn't say
+                "encrypted": d["e2e_encrypted"] is True,
+                "motion_off": d["motion_off"],
+            }
+            for d in devices
+            if d["has_camera"]
+        }
 
     @router.get("/api/cameras/ring")
     def cameras_at_ring(session: SignedIn, response: Response) -> dict:
-        """Those that ClearPath doesn't list yet. No picture is taken or fetched."""
+        """`listed` says which are in /api/cameras too, maybe as one entry for each lens. No picture is
+        taken or fetched."""
         response.headers.update(PRIVATE)
         account_id = session.account.account_id
         known = {device_of(c) for c in Places(store, account_id).cameras}
         found = ring_cameras(account_id)
-        return {"cameras": [{"id": c, "name": name or t("Camera")} for c, name in found.items() if c not in known]}
+        return {
+            "cameras": [
+                {**about, "id": c, "name": about["name"] or t("Camera"), "listed": c in known} for c, about in found.items()
+            ]
+        }
 
     @router.post("/api/camera", dependencies=[Depends(require_json)])
     def change_camera(session: SignedIn, images: Images, body: CameraInput) -> dict:
@@ -353,7 +371,8 @@ def create_router(store: Store, images: ImageStore | None, ring: RingClient, lim
             if not known or not choice or not choice.name:
                 try:
                     at_ring = ring_cameras(account_id)
-                    suggested, known = at_ring.get(camera, ""), known or camera in at_ring
+                    known = known or camera in at_ring
+                    suggested = at_ring[camera]["name"] if camera in at_ring else ""
                 except HTTPException:
                     if not known:
                         raise
@@ -385,22 +404,10 @@ def create_router(store: Store, images: ImageStore | None, ring: RingClient, lim
             if not choice.off and device and device.off and device.camera != camera:
                 store.put_camera(replace(device, off=False, revision=device.revision + 1))
             if body.off:
-                turn_off(images, places, account_id, camera)
+                forget_camera(store, images, places, camera)
         still_linked(account_id, images)
         log.info("camera changed", extra={"account_id": account_id, "camera": camera, "off": choice.off, "use": body.use})
         return {"id": camera, "name": shown(choice.name), "off": choice.off}
-
-    def turn_off(images: ImageStore, places: Places, account_id: str, camera: str) -> None:
-        """Everything about it goes: routes, pictures, and who it was shared with."""
-        now_ms = int(time.time() * 1000)
-        for route in places.on(camera):
-            forget_route(store, route, now_ms)
-        # If it's turned on again later, sharing it is a new decision.
-        for member in store.list_members(account_id):
-            if camera in member.cameras:
-                others = [c for c in member.cameras if c != camera]
-                store.update_member(account_id, member.member_id, cameras=others)
-        images.delete_camera(account_id, camera)
 
     def jpeg(content: bytes | None) -> Response:
         if content is None:

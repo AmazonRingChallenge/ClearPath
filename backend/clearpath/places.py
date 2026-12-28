@@ -10,9 +10,11 @@ checked with family.clean_name, so they are safe to put in emails (as text, neve
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterable
 
 from .i18n import later, t
+from .images import ImageStore
 from .store import Store, WalkingRoute
 
 DEFAULT_ROUTE = later("Walking route")
@@ -39,6 +41,7 @@ def _unused(word: str, taken: set[str], start: int = 1) -> str:
 class Places:
     def __init__(self, store: Store, account_id: str, seen: Iterable[str] = ()) -> None:
         """`seen` adds cameras that have no route yet."""
+        self.account_id = account_id
         self.routes = store.list_routes(account_id)
         self.choices = {c.camera: c for c in store.list_cameras(account_id)}
         self._names = {c.camera: c.name for c in self.choices.values() if c.name}
@@ -92,3 +95,16 @@ def forget_route(store: Store, route: WalkingRoute, now_ms: int) -> None:
     """Remove a route and what was being watched on it. What was flagged stays in the history."""
     store.remove_route(route.account_id, route.camera, route.route_id)
     end_findings(store, route, now_ms, "removed")
+
+
+def forget_camera(store: Store, images: ImageStore, places: Places, camera: str) -> None:
+    """Everything about a camera but the choice to use it: routes, pictures, and who it was shared with."""
+    now_ms = int(time.time() * 1000)
+    for route in places.on(camera):
+        forget_route(store, route, now_ms)
+    # If it's turned on again later, sharing it is a new decision.
+    for member in store.list_members(places.account_id):
+        if camera in member.cameras:
+            others = [c for c in member.cameras if c != camera]
+            store.update_member(places.account_id, member.member_id, cameras=others)
+    images.delete_camera(places.account_id, camera)

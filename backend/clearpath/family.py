@@ -34,6 +34,7 @@ from .store import FINDING_DAYS, Finding, Member, Store, Task
 COOKIE = "__Host-clearpath-family"
 SESSION_SECONDS = 90 * 24 * 60 * 60  # counted from the last visit
 INVITE_SECONDS = 7 * 24 * 60 * 60
+SEEN_EVERY_SECONDS = 60 * 60
 MAX_MEMBERS = 10
 MAX_INVITE_EMAILS_A_DAY = 20
 # Homes one browser can be signed in to. Browsers drop a cookie over 4,096 bytes.
@@ -243,6 +244,14 @@ def renew(store: Store, response: Response, homes: list[FamilySession]) -> None:
         store.put_family_session(home.member.account_id, home.member.member_id, home.token_hash, SESSION_SECONDS)
         remember_language(store, home.member.account_id, home.member.member_id)
     _set_cookie(response, [h.entry for h in homes])
+
+
+def note_seen(store: Store, member: Member) -> None:
+    """The resident can see when someone last looked at their home. The page asks every few seconds, so
+    not more often than once an hour."""
+    now = int(time.time())
+    if now - member.seen_at >= SEEN_EVERY_SECONDS:
+        store.update_member(member.account_id, member.member_id, seen_at=now)
 
 
 def sign_out(store: Store, response: Response, homes: list[FamilySession]) -> None:

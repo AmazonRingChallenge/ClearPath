@@ -51,7 +51,10 @@ function accessFields(member) {
 // ── The list ─────────────────────────────────────────────────────────────
 
 function statusOf(member) {
-  if (member.joined_at) return t("Joined {date}", { date: day(member.joined_at) });
+  if (member.joined_at) {
+    const joined = t("Joined {date}", { date: day(member.joined_at) });
+    return member.seen_at ? `${joined}. ${t("Last opened ClearPath {date}", { date: day(member.seen_at) })}` : joined;
+  }
   if (member.invite_expires) return t("Invited. The link works until {date}.", { date: day(member.invite_expires) });
   return t("The invitation has run out. Make a new link.");
 }

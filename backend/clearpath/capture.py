@@ -21,7 +21,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from . import metrics
-from .cameras import Permission, is_off, permission
+from .cameras import Permission, device_of, is_off, permission
 from .deletion import forget_if_gone
 from .events import EventQueue
 from .images import ImageStore, camera_id, picture_key
@@ -211,7 +211,8 @@ class ImageCapture:
         now = permission(self.store, account_id, camera, self.now())
         if now == allowed:
             return False
-        if now is None and self.store.get_linked(account_id) and not is_off(self.store, account_id, camera):
+        gone = not any(self.store.get_camera(account_id, c) for c in {camera, device_of(camera)})  # at Ring (worker.py)
+        if now is None and not gone and self.store.get_linked(account_id) and not is_off(self.store, account_id, camera):
             # Only the days for choosing a picture ran out, or the route was removed. The usual 7 days apply.
             return False
         self.images.delete_picture(account_id, camera, taken_ms)

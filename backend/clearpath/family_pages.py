@@ -46,8 +46,9 @@ from .images import ImageStore
 from .limits import JOIN, Limiter
 from .pages import NAV, PRIVATE, load, render, signed_out
 from .places import Places
+from .sample import NO_EMAILS
 from .sessions import current_session, renew, session_required
-from .store import Finding, Member, Store, TokenRecord, WalkingRoute
+from .store import Finding, Member, Store, TokenRecord, WalkingRoute, is_sample
 from .things import looks_like
 from .turns import wants_email
 from .walking_routes import editing, require_json
@@ -125,6 +126,7 @@ def create_router(
             "cameras": member.cameras,
             "pictures": member.pictures,
             "joined_at": member.joined_at or None,
+            "seen_at": member.seen_at or None,
             "invite_expires": member.invite_expires if member.invite_expires > time.time() else None,
         }
 
@@ -149,6 +151,8 @@ def create_router(
 
     def may_email(account_id: str) -> bool:
         """Invitations and address checks go to addresses nobody has confirmed, so there's a daily limit."""
+        if is_sample(account_id):
+            return False
         day = time.strftime("%Y-%m-%d", time.gmtime())
         if store.count_invite_email(account_id, day) <= family.MAX_INVITE_EMAILS_A_DAY:
             return True
@@ -343,7 +347,10 @@ def create_router(
     def shared(request: Request, response: Response) -> dict:
         """Every home this person helps in. Those with something to look at come first."""
         response.headers.update(PRIVATE)
-        homes = [shared_home(h.member) for h in family.current_homes(store, request)]
+        open_homes = family.current_homes(store, request)
+        for home in open_homes:
+            family.note_seen(store, home.member)
+        homes = [shared_home(h.member) for h in open_homes]
         if not homes:
             raise HTTPException(401, t("You no longer have access."))
 
@@ -429,6 +436,8 @@ def create_router(
             return {"alerts": alert_state(save_member(store.update_member(*ids, **changes)))}
         # The resident typed this address, or this person just did. Either could have a typo, so ask first.
         # A new key makes links sent to any earlier address stop working.
+        if is_sample(member.account_id):
+            raise HTTPException(409, t(NO_EMAILS))
         if not may_email(member.account_id):
             raise HTTPException(429, t("That's a lot of emails for one day. Please try again tomorrow."))
         changes |= {"alert_confirmed": None, "alert_key": secrets.token_urlsafe(24)}

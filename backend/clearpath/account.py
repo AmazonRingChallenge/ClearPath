@@ -26,7 +26,7 @@ from .images import ImageStore
 from .pages import MONTHS, NAV, icon, load, render, signed_out
 from .ring_client import RingClient
 from .sessions import clear_cookie, current_session
-from .store import Store
+from .store import Store, is_sample
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +65,8 @@ def create_router(store: Store, images: ImageStore | None, queue: EventQueue, ri
         if session is None:
             return signed_out()
         account = session.account
+        if is_sample(account.account_id):
+            return ask(account.account_identifier, 409, t("This is a sample home. Leave it first to delete your own account."))
         if confirm != "yes":
             return ask(account.account_identifier, 400, t("Nothing was deleted. Tick the box first, then press Delete."))
         try:
