@@ -61,7 +61,8 @@ def create_router(store: Store) -> APIRouter:
         )
         title = t("You're all set") if has_route else t("Almost there")
         body = load("setup-done.html").replace("{title}", title).replace("{items}", items)
-        response = render(title, body.replace("{scene}", "clear" if has_route else "waiting"), nav=NAV)
+        body = body.replace("{kind}", "clear" if has_route else "").replace("{badge}", icon("check" if has_route else "route"))
+        response = render(title, body, nav=NAV)
         leave_setup(response)
         return response
 

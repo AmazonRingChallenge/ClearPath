@@ -274,6 +274,8 @@ def test_a_new_camera_does_not_rename_the_others(home):
     assert names() == {CAMERA: "Camera 1", "a-cam": "Camera 2", "0-cam": "Camera 3"}
     assert post(jane, "/api/camera", name="Hallway").status_code == 200
     assert names()[CAMERA] == "Hallway"
+    # Home offers to name the ones that aren't yet.
+    assert [c["id"] for c in jane.get("/api/cameras").json()["cameras"] if c["named"]] == [CAMERA]
     assert jane.post("/api/camera", json={"camera": "a-cam", "name": "Hallway"}).status_code == 409
     assert jane.post("/api/camera", json={"camera": "nope", "name": "Hall"}).status_code == 404
     assert jane.get("/api/family").json()["cameras"] == [

@@ -80,6 +80,8 @@ They share one look. `pages.py` has the page shell, the navigation and the list 
 
 **Home** leads with the answer and the camera picture it is about: the newest one, with a box around what may be in the way, or with the route drawn on it when nothing is flagged. Once the pictures are deleted it shows the approved one and says so.
 
+Show camera pictures whole: Ring puts its logo and a label on every one, and they shouldn't be cut off or covered. There are no drawn scenes; pages without a picture start with a `.headline` (icon, title, one line).
+
 **Display choices** (`display.py`) are kept in a cookie on the device. `ViewMiddleware` reads it and `render()` puts them on `<html>`, so every page follows them. Dark is the default. In new styles use the colour variables at the top of `app.css`, which both modes define. Simple view shows one status and one button on the home page and hides the menu.
 
 **Guided setup** (`setup.py`) stores nothing. A cookie says someone is in setup, `render()` then adds the bar to the pages in `SETUP_PAGES`, and opening the home page ends it.

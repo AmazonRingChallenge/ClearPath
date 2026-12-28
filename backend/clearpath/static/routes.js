@@ -5,7 +5,7 @@
 import { $, api, button, element, icon, imageUrl, say, send, sentence, setBack, stage, svgPoints, t, tag, when } from "./app.js";
 import { wrong } from "./mistake.js";
 import { routeState } from "./route-state.js";
-import { obstruction } from "./tasks.js";
+import { obstruction, thing } from "./tasks.js";
 
 const TOP_BAND = 0.12; // Ring's watermark; the server uses the same limit
 const MAX_CORNERS = 20;
@@ -424,8 +424,9 @@ const removeClear = (camera, route, takenMs) =>
 function foundCard(camera, route, found) {
   const picture = stage({
     src: imageUrl("picture", camera.id, found.seen_ms),
-    alt: t("Newest picture of the possible obstruction, with a yellow box around it"),
+    alt: t("Newest picture of the possible obstruction, with a box around it"),
     box: found.box,
+    label: thing(found),
     onerror: () => picture.remove(), // deleted after 7 days
   });
   const reload = async () => {

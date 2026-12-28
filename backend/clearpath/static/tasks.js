@@ -1,5 +1,16 @@
 // Who is taking care of a possible obstruction, in words. For the resident and for family.
-import { t, tag, when } from "./app.js";
+import { sentence, t, tag, when } from "./app.js";
+
+/** For labels and lists: "Laundry basket" */
+export const thing = ({ name }) => (name ? sentence(t(name)) : t("Possible obstruction"));
+
+// Icons for what turns up most. Anything else gets the plain one.
+const ICONS = {
+  shoes: "shoes", box: "box", "laundry basket": "basket", basket: "basket", bucket: "basket", "trash can": "basket",
+  bag: "bag", backpack: "bag", suitcase: "bag", chair: "chair", stool: "chair", wheelchair: "chair", "small table": "chair", "sofa or bed": "chair",
+  clothes: "clothes", towel: "clothes", blanket: "clothes", pillow: "clothes", cord: "cord", plant: "plant", lamp: "lamp", book: "book",
+};
+export const thingIcon = ({ name }) => (Object.hasOwn(ICONS, name ?? "") ? ICONS[name] : "spot");
 
 /** Never more certain than ClearPath is. */
 export const obstruction = ({ name }) => (name ? t("Possible obstruction: {name}", { name: t(name) }) : t("Possible obstruction"));

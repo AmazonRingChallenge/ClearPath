@@ -2,7 +2,7 @@
 // Someone who helps in several homes starts with a list of them.
 import { $, api, button, element, icon, say, send, sentence, stage, t, when } from "./app.js";
 import { showOnly } from "./sections.js";
-import { obstruction, taskTag, taskText } from "./tasks.js";
+import { obstruction, taskTag, taskText, thing } from "./tasks.js";
 
 let homes = []; // what /api/shared returned
 let home = null; // the one that is open
@@ -28,13 +28,14 @@ const act = (finding, action, done) => async () => {
 
 function findingCard(finding) {
   const { task } = finding;
-  const card = element("section", { className: "card" }, taskTag(task));
+  const card = element("section", { className: "card view" });
   if (home.pictures) {
     const picture = stage({
       src: at("/api/shared/picture", { finding: finding.id }),
-      alt: t("Newest picture of the walking route, with a yellow box around the possible obstruction"),
+      alt: t("Newest picture of the walking route, with a box around the possible obstruction"),
       box: finding.box,
-      onerror: () => picture.replaceWith(element("p", { className: "hint" }, t("The picture is no longer available."))),
+      label: thing(finding),
+      onerror: () => picture.replaceWith(element("p", { className: "hint gone" }, t("The picture is no longer available."))),
     });
     card.append(picture);
   }
@@ -45,7 +46,9 @@ function findingCard(finding) {
   }
   if (task.state === "handling" && task.yours) actions.append(button(t("I can't after all"), act(finding, "release", t("No problem. Others can take care of it.")), "secondary"));
   const times = { since: when(finding.first_ms), seen: when(finding.seen_ms) };
-  card.append(
+  const body = element("div", { className: "body" });
+  body.append(
+    taskTag(task),
     element("h2", {}, obstruction(finding)),
     ...(finding.where ? [element("h3", {}, finding.where)] : []),
     element(
@@ -58,6 +61,7 @@ function findingCard(finding) {
     element("p", { className: "note" }, taskText(task)),
     ...(actions.childElementCount ? [actions] : []),
   );
+  card.append(body);
   return card;
 }
 
@@ -162,6 +166,8 @@ function showOne() {
   $("whose").textContent = home.findings.length
     ? t("Something may be in the way in {home}'s home.", { home: home.home_name })
     : t("You're helping keep the walking routes in {home}'s home clear.", { home: home.home_name });
+  $("top").className = `headline ${home.findings.length ? "attention" : "clear"}`;
+  $("sign").replaceChildren(icon(home.findings.length ? "alert" : "check"));
   $("findings").replaceChildren(...home.findings.map(findingCard));
   $("nothing").hidden = home.findings.length > 0;
   $("cleared-part").hidden = !home.cleared.length;

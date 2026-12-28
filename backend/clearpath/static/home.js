@@ -6,7 +6,7 @@ import { addDays, daysBetween, dayState, quietSince } from "./days.js";
 import { live } from "./live.js";
 import { wrong } from "./mistake.js";
 import { routeState } from "./route-state.js";
-import { obstruction, taskTag, taskText } from "./tasks.js";
+import { obstruction, taskTag, taskText, thing, thingIcon } from "./tasks.js";
 
 const SIGNS = { clear: "check", attention: "alert", problem: "camera", setup: "route", waiting: "history" };
 const SIMPLE = document.documentElement.dataset.layout === "simple";
@@ -31,9 +31,36 @@ function headline(state) {
   );
 }
 
-/** The bar under a picture: which camera, and when. */
-const caption = (camera, text, ...more) =>
-  element("div", { className: "caption" }, element("p", {}, element("strong", {}, camera.name), text), ...more);
+/** The bar under a picture: which camera, and when. A camera without a name of its own can get one here. */
+function caption(camera, text, ...more) {
+  const bar = element("div", { className: "caption" });
+  const normal = () => {
+    const name = camera.named ? [] : [button(t("Name this camera"), rename, "link")];
+    bar.replaceChildren(element("div", {}, element("p", {}, element("strong", {}, camera.name), text), ...name), ...more);
+  };
+  function rename() {
+    const input = element("input", { type: "text", maxLength: 40, required: true, autocomplete: "off", placeholder: t("For example, Bedroom") });
+    const form = element(
+      "form",
+      { className: "naming" },
+      element("label", { className: "field" }, t("Name of this camera"), input),
+      element("div", { className: "actions" }, element("button", {}, t("Save name")), button(t("Cancel"), normal, "secondary")),
+    );
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        await send("POST", "/api/camera", { camera: camera.id, name: input.value });
+        await refresh();
+      } catch (error) {
+        say(error.message);
+      }
+    };
+    bar.replaceChildren(form);
+    input.focus();
+  }
+  normal();
+  return bar;
+}
 
 /** The route as the camera last saw it. Falls back to the approved picture once newer ones are deleted. */
 function viewCard({ camera, route, state }) {
@@ -101,9 +128,9 @@ function attentionCard({ camera, route }, found, family, only) {
   const card = element("section", { className: "card view" });
   const facts = {
     src: imageUrl("picture", camera.id, found.seen_ms),
-    alt: t("Newest picture of the walking route, with a yellow box around the possible obstruction"),
+    alt: t("Newest picture of the walking route, with a box around the possible obstruction"),
     box: found.box,
-    label: found.name ? sentence(t(found.name)) : t("Possible obstruction"),
+    label: thing(found),
   };
   const place = element("div", {});
   const toggle = button("", () => {
@@ -218,7 +245,8 @@ function recent(findings) {
     element(
       "li",
       {},
-      element("strong", {}, f.name ? sentence(t(f.name)) : t("Possible obstruction")),
+      icon(thingIcon(f)),
+      element("strong", {}, thing(f)),
       element("span", { className: f.ended ? "" : "open" }, f.ended ? ENDED[f.ended] : t("Still there")),
       element("span", { className: "hint" }, [f.where, briefly(f.flagged_ms)].filter(Boolean).join(" · ")),
     ),
@@ -258,7 +286,7 @@ function simpleHome(state, place) {
   } else if (found) {
     const picture = stage({
       src: imageUrl("picture", place.camera.id, found.seen_ms),
-      alt: t("Newest picture of the walking route, with a yellow box around the possible obstruction"),
+      alt: t("Newest picture of the walking route, with a box around the possible obstruction"),
       box: found.box,
       onerror: () => picture.replaceWith(element("p", {}, t("The picture is no longer available."))),
     });
@@ -304,9 +332,10 @@ async function show() {
   const flagged = states.flatMap((place) => (place.route.status?.obstructions ?? []).map((found) => ({ place, found })));
   const only = flagged.length === 1;
   if (only) state.text = [first.route.where, t("Here since {since}.", { since: when(flagged[0].found.first_ms) })].filter(Boolean).join(". ");
-  const parts = [headline(state)];
-  if (state.kind === "problem") parts.push(element("div", { className: "actions" }, problemLink(state, first)));
-  if (cleared) parts.push(element("p", { className: "note" }, t("The spot that was flagged looks clear again.")));
+  const top = [headline(state)];
+  if (state.kind === "problem") top.push(element("div", { className: "actions" }, problemLink(state, first)));
+  if (cleared) top.push(element("p", { className: "note" }, t("The spot that was flagged looks clear again.")));
+  const parts = [];
   if (!first) parts.push(setupCard());
   else if (flagged.length) parts.push(...flagged.map(({ place, found }) => attentionCard(place, found, family, only)));
   else parts.push(viewCard(first));
@@ -321,7 +350,7 @@ async function show() {
   const quiet = states.every(({ state }) => state.kind === "clear");
   const side = [...lately(findings, since_ms, quiet), ...habits.map(tip), ...recent(findings)];
   const columns = [element("div", {}, ...parts), ...(side.length ? [element("aside", {}, ...side)] : [])];
-  put(element("div", { className: side.length ? "columns" : "" }, ...columns), state.title, cleared);
+  put(element("div", {}, ...top, element("div", { className: side.length ? "columns" : "" }, ...columns)), state.title, cleared);
 }
 
 async function refresh() {
@@ -335,4 +364,5 @@ async function refresh() {
 }
 
 await refresh();
-live(refresh);
+// Not while someone is typing a name: it would be gone.
+live(() => ($("home").querySelector(".naming") ? undefined : refresh()));

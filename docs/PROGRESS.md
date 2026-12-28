@@ -1,6 +1,6 @@
 # ClearPath progress log
 
-_Last updated: December 27, 2026_
+_Last updated: December 28, 2026_
 
 ## Where things stand
 
@@ -12,7 +12,7 @@ The new look, history, email alerts and family access have been on staging since
 
 Everything from December 27 (Steps 15 and 16) has been on staging since that evening, and phone notifications work on Jason's phone.
 
-**Next step: Step 17**, one upload so ClearPath can follow a camera that moved.
+**Next step: Step 17**, one upload with the new home page, the Back buttons and following a camera that moved.
 
 Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
 
@@ -39,7 +39,7 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 14 | Family access and tasks | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. Emailed invitations and family alerts need step 13; without it, invitations are links the resident sends | Done |
 | 15 | Everything from December 27, with Spanish and the orange logo | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 42 MB, under the 50 MB limit for a direct upload | Done |
 | 16 | Reminder timer (EventBridge) | Schedule `cron(0/15 * * * ? *)` that runs `clearpath-staging-worker` with the input `{"clearpath": "reminders"}`. Without it there is no bedtime check, weekly summary or next family turn. Do step 15 first | Done |
-| 17 | Following a moved camera | New code zip on `clearpath-staging-api` and `clearpath-staging-worker`, right after each other. No new settings or permissions | **Next** |
+| 17 | New home page, Back buttons and following a moved camera | New code zip on `clearpath-staging-api` and `clearpath-staging-worker`, right after each other. No new settings or permissions | **Next** |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 

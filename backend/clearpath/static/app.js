@@ -140,7 +140,7 @@ export const imageUrl = (kind, camera, takenMs) => `/api/${kind}?${new URLSearch
 
 export const svgPoints = (points) => points.map(([x, y]) => `${x * 100},${y * 100}`).join(" ");
 
-/** A camera picture with the route and a yellow box drawn on it, if given. `label` says what is in the box. */
+/** A camera picture with the route and a box drawn on it, if given. `label` says what is in the box. */
 export function stage({ src, alt, route = null, box = null, label = "", onerror = null }) {
   const el = element("div", { className: "stage loading" });
   const done = () => el.classList.remove("loading");

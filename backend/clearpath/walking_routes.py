@@ -263,6 +263,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
                 {
                     "id": camera,
                     "name": places.camera(camera),
+                    "named": places.is_named(camera),
                     "off": camera in off,
                     "pictures": sorted(pictures.get(camera, []), reverse=True),
                     "routes": [

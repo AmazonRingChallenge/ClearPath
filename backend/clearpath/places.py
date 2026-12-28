@@ -58,6 +58,10 @@ class Places:
     def stored_camera(self, camera: str) -> str:
         return self._names[camera]
 
+    def is_named(self, camera: str) -> bool:
+        """By the resident. "Camera 1" is only what we call it until then, also once it's stored."""
+        return re.fullmatch(r"Camera \d+", self.stored_camera(camera)) is None
+
     def route(self, camera: str, route_id: str) -> str | None:
         """None if the route was removed."""
         return next((shown(r.name or DEFAULT_ROUTE) for r in self.on(camera) if r.route_id == route_id), None)

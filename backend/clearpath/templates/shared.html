@@ -11,11 +11,11 @@
 </section>
 
 <section id="home" hidden>
-  <h1 tabindex="-1" id="title"></h1>
-  <p id="whose"></p>
+  <header class="headline" id="top"><span class="badge" id="sign"></span>
+    <div><h1 tabindex="-1" id="title"></h1><p id="whose"></p></div></header>
   <div id="findings"></div>
-  <div id="nothing" class="hero" hidden>
-    <img src="/static/scene-clear.svg" alt="">
+  <div id="nothing" class="card empty clear" hidden>
+    <span class="badge"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check"/></svg></span>
     <div>
       <h2>[[Nothing flagged right now]]</h2>
       <p>[[When something stays on the walking route, you'll see it here. ClearPath only checks when the camera
