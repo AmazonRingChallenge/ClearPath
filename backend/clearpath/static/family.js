@@ -176,7 +176,7 @@ function showInvite() {
       $("send").disabled = false;
     }
   };
-  showOnly("form");
+  showOnly("form", back);
 }
 
 function showLink({ member, token, emailed }) {
@@ -202,7 +202,7 @@ function showLink({ member, token, emailed }) {
   $("share").hidden = !navigator.share;
   const text = family.home_name ? t("{home} invited you to ClearPath", { home: family.home_name }) : t("You're invited to ClearPath");
   $("share").onclick = () => navigator.share({ title: "ClearPath", text, url: link }).catch(() => {});
-  showOnly("sent");
+  showOnly("sent", back);
 }
 
 const back = () => showList().catch((error) => say(error.message));

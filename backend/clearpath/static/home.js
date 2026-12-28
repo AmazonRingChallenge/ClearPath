@@ -1,5 +1,5 @@
 // Home: how the route is now, and what to do about it.
-import { $, api, button, element, icon, imageUrl, say, send, locale, sentence, stage, swap, t, tag, when } from "./app.js";
+import { $, api, briefly, button, element, icon, imageUrl, say, send, locale, sentence, stage, swap, t, tag, when } from "./app.js";
 import { celebrate, justCleared } from "./celebrate.js";
 import { clearPicture, compare } from "./compare.js";
 import { addDays, daysBetween, dayState, quietSince } from "./days.js";
@@ -8,7 +8,7 @@ import { wrong } from "./mistake.js";
 import { routeState } from "./route-state.js";
 import { obstruction, taskTag, taskText } from "./tasks.js";
 
-const SCENES = { clear: "clear", attention: "attention", problem: "waiting", setup: "waiting", waiting: "waiting" };
+const SIGNS = { clear: "check", attention: "alert", problem: "camera", setup: "route", waiting: "history" };
 const SIMPLE = document.documentElement.dataset.layout === "simple";
 const HISTORY_DAYS = 30; // how long findings are kept (FINDING_DAYS on the server)
 const URGENCY = ["attention", "problem", "setup", "waiting", "clear"]; // worst first
@@ -21,21 +21,56 @@ const problemLink = (state, { camera, route }) =>
 
 const routeLink = (camera, route) => `/routes#${new URLSearchParams({ camera: camera.id, route: route.id })}`;
 
-function hero(state, place) {
-  const words = element("div", {}, element("h1", {}, state.title), element("p", {}, state.text));
-  const actions = {
-    setup: () => link(t("Start setup"), "/setup"),
-    attention: () => link(t("See where"), "#attention"),
-    problem: () => problemLink(state, place),
-  }[state.kind];
-  if (actions) words.append(element("div", { className: "actions" }, actions()));
-  return element("div", { className: "hero" }, element("img", { alt: "", src: `/static/scene-${SCENES[state.kind]}.svg` }), words);
+/** The answer, in one look: at the top of the page, above the picture it is about. */
+function headline(state) {
+  return element(
+    "header",
+    { className: `headline ${state.kind}` },
+    element("span", { className: "badge" }, icon(SIGNS[state.kind])),
+    element("div", {}, element("h1", {}, state.title), element("p", {}, state.text)),
+  );
+}
+
+/** The bar under a picture: which camera, and when. */
+const caption = (camera, text, ...more) =>
+  element("div", { className: "caption" }, element("p", {}, element("strong", {}, camera.name), text), ...more);
+
+/** The route as the camera last saw it. Falls back to the approved picture once newer ones are deleted. */
+function viewCard({ camera, route, state }) {
+  const checked = route.status?.checked_ms;
+  // The picture the answer is about. If that one is gone or couldn't be checked, the newest.
+  const newest = state.kind === "clear" && camera.pictures.includes(checked) ? checked : camera.pictures[0];
+  const card = element("section", { className: "card view" });
+  const show = (kind, takenMs) => {
+    // After the camera moved, the route isn't where it was drawn any more.
+    const marked = kind === "reference" || !state.moved;
+    const picture = stage({
+      src: imageUrl(kind, camera.id, takenMs),
+      alt: marked ? t("Picture from your camera with the walking route marked in green") : t("Picture from your camera"),
+      route: marked ? route.points : null,
+      onerror: () => (kind === "picture" ? show("reference", route.taken_ms) : card.remove()),
+    });
+    const text = kind === "picture" ? sentence(when(takenMs)) : t("Your clear picture, {when}", { when: when(takenMs) });
+    card.replaceChildren(picture, caption(camera, text, link(t("Open the route"), routeLink(camera, route), "secondary small")));
+  };
+  if (newest) show("picture", newest);
+  else show("reference", route.taken_ms);
+  return card;
+}
+
+/** Before there is a route: what setting one up takes. */
+function setupCard() {
+  const steps = [t("Choose a picture"), t("Draw your route"), t("Turn on alerts")];
+  return element(
+    "section",
+    { className: "card" },
+    element("ol", { className: "steps" }, ...steps.map((step) => element("li", {}, step))),
+    element("div", { className: "actions" }, link(t("Start setup"), "/setup")),
+  );
 }
 
 /** What to do about it. When family can see it too, everyone sees who is on it. */
 function whatNow(found, { tasks, helpers }) {
-  const nothing = element("p", { className: "note" }, t("Moved it? There's nothing to press. This goes away when your camera next sees the route clear."));
-  if (!helpers && !tasks[found.id]) return [nothing];
   const task = tasks[found.id] ?? { state: "open" };
   const change = (action) => async () => {
     let problem = "";
@@ -48,50 +83,72 @@ function whatNow(found, { tasks, helpers }) {
     if (problem) say(problem);
   };
   const actions = element("div", { className: "actions" });
-  if (task.state === "open") actions.append(button(t("I'll take care of it"), change("handle")));
-  if (task.state !== "resolved") actions.append(button(t("It's been moved"), change("resolve"), "secondary"));
+  // One main button. Saying who is on it only matters when there is someone else to tell.
+  const claim = helpers && task.state === "open";
+  if (claim) actions.append(button(t("I'll take care of it"), change("handle")));
+  if (task.state !== "resolved") actions.append(button(t("It's been moved"), change("resolve"), claim ? "secondary" : ""));
   if (task.state === "handling") actions.append(button(task.yours ? t("I can't after all") : t("Let someone else do it"), change("release"), "secondary"));
-  return [element("p", { className: "note" }, taskText(task)), ...(actions.childElementCount ? [actions] : [])];
+  const alone = !helpers && task.state === "open";
+  return { text: alone ? t("This goes away by itself when your camera next sees the route clear.") : taskText(task), actions };
 }
 
-function attentionCard(camera, route, found, family) {
+let comparing = null; // the finding whose picture is being compared, so it stays that way when the page redraws
+
+/** `only` when the headline already says what and where it is. */
+function attentionCard({ camera, route }, found, family, only) {
   const task = family.tasks[found.id];
   const clear = clearPicture({ route }, found.first_ms);
-  const picture = compare({
-    before: clear && imageUrl("reference", camera.id, clear),
+  const card = element("section", { className: "card view" });
+  const facts = {
     src: imageUrl("picture", camera.id, found.seen_ms),
     alt: t("Newest picture of the walking route, with a yellow box around the possible obstruction"),
     box: found.box,
-    onerror: () => [picture, hint].forEach((el) => el.remove()), // deleted after 7 days
-  });
-  const hint = element("p", { className: "hint", hidden: !clear }, t("Drag across the picture to compare it with your clear route."));
-  return element(
-    "section",
-    { className: "card" },
-    task ? taskTag(task) : tag(obstruction(found), "alert", "attention"),
-    ...(task && found.name ? [element("h3", {}, obstruction(found))] : []),
-    ...(route.where ? [element("h3", {}, route.where)] : []),
-    picture,
-    hint,
-    element("p", {}, t("Here since {since}. Last seen {seen}.", { since: when(found.first_ms), seen: when(found.seen_ms) })),
-    ...whatNow(found, family),
-    element("div", { className: "actions" }, link(t("Open the route"), routeLink(camera, route), "secondary")),
-    wrong(found, refresh),
+    label: found.name ? sentence(t(found.name)) : t("Possible obstruction"),
+  };
+  const place = element("div", {});
+  const toggle = button("", () => {
+    comparing = comparing === found.id ? null : found.id;
+    draw();
+  }, "secondary small");
+  const draw = () => {
+    const on = clear && comparing === found.id;
+    toggle.textContent = on ? t("Stop comparing") : t("Compare");
+    const onerror = () => [place, toggle].forEach((el) => el.remove()); // deleted after 7 days
+    place.replaceChildren(
+      on ? compare({ ...facts, before: imageUrl("reference", camera.id, clear), onerror }) : stage({ ...facts, onerror }),
+      ...(on ? [element("p", { className: "hint" }, t("Drag across the picture to compare it with your clear route."))] : []),
+    );
+  };
+  draw();
+  const { text, actions } = whatNow(found, family);
+  card.append(
+    place,
+    caption(camera, sentence(when(found.seen_ms)), ...(clear ? [toggle] : [])),
+    element(
+      "div",
+      { className: "body" },
+      ...(only ? [] : [element("h2", {}, obstruction(found)), ...(route.where ? [element("h3", {}, route.where)] : [])]),
+      ...(task ? [taskTag(task)] : []),
+      ...(only ? [] : [element("p", {}, sinceText(found))]),
+      element("div", { className: "act" }, ...(actions.childElementCount ? [actions] : []), element("p", { className: "hint" }, text)),
+      element("div", { className: "more" }, link(t("Open the route"), routeLink(camera, route), "link"), wrong(found, refresh)),
+    ),
   );
+  return card;
 }
 
-function row(href, iconName, title, text) {
-  return element(
-    "li",
-    {},
-    element("a", { className: "row", href }, icon(iconName), element("span", {}, element("strong", {}, title), text), icon("next")),
-  );
-}
+const sinceText = (found) => t("Here since {since}. Last seen {seen}.", { since: when(found.first_ms), seen: when(found.seen_ms) });
 
-function lastFinding(findings) {
-  const [last] = findings;
-  if (!last) return t("Nothing flagged yet");
-  return t("Last flagged {when}", { when: when(last.flagged_ms) });
+/** With several routes: each as a picture that opens it. */
+function routeTile({ camera, route, state }) {
+  const img = element("img", { alt: "", className: "loading", src: imageUrl("reference", camera.id, route.taken_ms) });
+  img.onload = img.onerror = () => img.classList.remove("loading");
+  return element(
+    "a",
+    { className: "picture tile", href: routeLink(camera, route) },
+    img,
+    element("span", { className: state.kind }, icon(SIGNS[state.kind]), element("span", {}, element("strong", {}, route.where), state.title)),
+  );
 }
 
 /** One answer for all routes: the most urgent one, and which route it is about. */
@@ -131,27 +188,26 @@ function tip({ id, title, text, link: more }) {
   );
 }
 
-/** The days in a row without anything flagged, with the last seven as dots. */
-function streak(findings, sinceMs) {
-  const since = quietSince(findings, sinceMs);
-  const days = since === null ? 0 : daysBetween(since, Date.now());
-  if (days < 1) return [];
+/** The last seven days, and how many in a row nothing was flagged. */
+function lately(findings, sinceMs, quiet) {
+  if (!sinceMs) return [];
   const week = element("ul", { className: "week", ariaHidden: "true" });
   for (let back = 6; back >= 0; back--) {
     const day = addDays(Date.now(), -back);
     const letter = new Date(day).toLocaleDateString(locale, { weekday: "narrow" });
-    week.append(element("li", {}, letter, element("span", { className: `dot ${dayState(day, findings, sinceMs)}` })));
+    const kind = dayState(day, findings, sinceMs);
+    const mark = element("span", { className: `day-mark ${kind}` }, ...(kind === "none" ? [] : [icon(kind === "quiet" ? "check" : "bang")]));
+    week.append(element("li", {}, mark, letter));
   }
-  const date = new Date(since).toLocaleDateString(locale, { month: "long", day: "numeric" });
-  return [
-    element(
-      "section",
-      { className: "card streak" },
-      element("span", { className: "number" }, days > HISTORY_DAYS ? `${HISTORY_DAYS}+` : String(days)),
-      element("div", {}, element("h2", {}, days === 1 ? t("day clear") : t("days clear")), element("p", {}, t("Nothing flagged since {date}.", { date }))),
-      week,
-    ),
-  ];
+  const since = quiet ? quietSince(findings, sinceMs) : null;
+  const days = since === null ? 0 : daysBetween(since, Date.now());
+  const top = [element("h2", {}, t("The last 7 days"))];
+  if (days >= 1) {
+    const date = new Date(since).toLocaleDateString(locale, { month: "long", day: "numeric" });
+    top[0] = element("h2", {}, element("span", { className: "number" }, days > HISTORY_DAYS ? `${HISTORY_DAYS}+` : String(days)), " ", days === 1 ? t("day clear") : t("days clear"));
+    top.push(element("p", {}, t("Nothing flagged since {date}.", { date })));
+  }
+  return [element("section", { className: "card streak" }, ...top, week)];
 }
 
 const ENDED = { cleared: t("Cleared"), dismissed: t("Not an obstruction"), restarted: t("Watching restarted"), removed: t("Route removed") };
@@ -159,18 +215,30 @@ const ENDED = { cleared: t("Cleared"), dismissed: t("Not an obstruction"), resta
 function recent(findings) {
   if (!findings.length) return [];
   const rows = findings.slice(0, 4).map((f) =>
-    row("/history", f.ended ? "check" : "alert", sentence(when(f.flagged_ms)), `${f.where ? `${f.where}. ` : ""}${f.name ? `${sentence(t(f.name))}. ` : ""}${f.ended ? `${ENDED[f.ended]} ${when(f.ended_ms)}` : t("Still there")}`),
+    element(
+      "li",
+      {},
+      element("strong", {}, f.name ? sentence(t(f.name)) : t("Possible obstruction")),
+      element("span", { className: f.ended ? "" : "open" }, f.ended ? ENDED[f.ended] : t("Still there")),
+      element("span", { className: "hint" }, [f.where, briefly(f.flagged_ms)].filter(Boolean).join(" · ")),
+    ),
   );
-  return [element("h2", {}, t("Recent history")), element("ul", { className: "rows" }, ...rows)];
+  return [
+    element(
+      "section",
+      { className: "card" },
+      element("div", { className: "card-top" }, element("h2", {}, t("Recent history")), element("a", { href: "/history" }, t("See all"))),
+      element("ul", { className: "events" }, ...rows),
+    ),
+  ];
 }
 
 let pictureOpen = false; // in simple view
 
 /** Simple view: how it is, in one look, and one thing to press. */
 function simpleHome(state, place) {
-  const signs = { clear: "check", attention: "alert", problem: "camera", setup: "route", waiting: "history" };
   const parts = [
-    element("div", { className: `sign ${state.kind}` }, icon(signs[state.kind])),
+    element("div", { className: `sign ${state.kind}` }, icon(SIGNS[state.kind])),
     element("h1", {}, state.title),
     element("p", {}, state.text),
   ];
@@ -233,12 +301,15 @@ async function show() {
     return;
   }
 
-  const parts = [hero(state, first)];
+  const flagged = states.flatMap((place) => (place.route.status?.obstructions ?? []).map((found) => ({ place, found })));
+  const only = flagged.length === 1;
+  if (only) state.text = [first.route.where, t("Here since {since}.", { since: when(flagged[0].found.first_ms) })].filter(Boolean).join(". ");
+  const parts = [headline(state)];
+  if (state.kind === "problem") parts.push(element("div", { className: "actions" }, problemLink(state, first)));
   if (cleared) parts.push(element("p", { className: "note" }, t("The spot that was flagged looks clear again.")));
-  const flagged = states.flatMap(({ camera, route }) =>
-    (route.status?.obstructions ?? []).map((found) => attentionCard(camera, route, found, family)),
-  );
-  if (flagged.length) parts.push(element("div", { id: "attention" }, element("h2", {}, t("Please take a look")), ...flagged));
+  if (!first) parts.push(setupCard());
+  else if (flagged.length) parts.push(...flagged.map(({ place, found }) => attentionCard(place, found, family, only)));
+  else parts.push(viewCard(first));
   for (const place of states) {
     const { route, state } = place;
     const problem = state.problem ?? (state.kind === "problem" && place !== first ? state : null);
@@ -246,18 +317,9 @@ async function show() {
     const title = route.where ? `${route.where}: ${problem.title}. ` : `${problem.title}. `;
     parts.push(element("p", { className: "note attention" }, element("strong", {}, title), problem.text));
   }
-  if (places.length) {
-    const rows =
-      places.length === 1
-        ? [row("/routes", "route", t("Your walking route"), t("See it, or change where it goes"))]
-        : places.map(({ camera, route, state }) => row(routeLink(camera, route), "route", route.where, state.title));
-    parts.push(
-      element("h2", {}, places.length === 1 ? t("Look closer") : t("Your walking routes")),
-      element("ul", { className: "rows" }, ...rows, row("/history", "history", t("History"), lastFinding(findings))),
-    );
-  }
-  const quiet = states.every(({ state }) => state.kind === "clear") ? streak(findings, since_ms) : [];
-  const side = [...quiet, ...habits.map(tip), ...recent(findings)];
+  if (places.length > 1) parts.push(element("h2", {}, t("Your walking routes")), element("div", { className: "grid" }, ...places.map(routeTile)));
+  const quiet = states.every(({ state }) => state.kind === "clear");
+  const side = [...lately(findings, since_ms, quiet), ...habits.map(tip), ...recent(findings)];
   const columns = [element("div", {}, ...parts), ...(side.length ? [element("aside", {}, ...side)] : [])];
   put(element("div", { className: side.length ? "columns" : "" }, ...columns), state.title, cleared);
 }

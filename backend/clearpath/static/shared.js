@@ -158,7 +158,6 @@ async function refresh() {
 function showOne() {
   const several = homes.length > 1;
   history.replaceState(null, "", several ? `#${home.id}` : "/shared");
-  $("all-homes").hidden = !several;
   $("title").textContent = several ? t("{home}'s home", { home: home.home_name }) : t("Hello {name}", home);
   $("whose").textContent = home.findings.length
     ? t("Something may be in the way in {home}'s home.", { home: home.home_name })
@@ -181,12 +180,11 @@ function showOne() {
     ? t("This signs you out of every home you help with. To sign in again you'll need a code from another device where you're signed in, or a new link for each home.")
     : t("To sign in again you'll need a code from another device where you're signed in, or a new link.");
   $("leave-text").textContent = t("You'll no longer see anything of {home}'s home, and your name and email address are deleted. Only {home} can invite you again.", { home: home.home_name });
-  showOnly("home");
+  showOnly("home", several ? showHomes : null);
 }
 
 const checkAgain = () => refresh().catch((error) => say(error.message));
 $("check-again").onclick = $("check-homes").onclick = checkAgain;
-$("all-homes").onclick = showHomes;
 $("leave").onclick = async () => {
   try {
     await send("POST", at("/api/shared/leave"), {});

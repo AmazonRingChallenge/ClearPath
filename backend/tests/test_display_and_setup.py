@@ -1,11 +1,13 @@
 """How ClearPath looks on a device, installing it, guided setup and the live home page."""
 
+import re
 import time
 
 import pytest
 from test_history import add_finding
 from test_walking_routes import CAMERA, Home, save
 
+from clearpath import pages
 from clearpath.pages import SETUP_COOKIE, STATIC_DIR, VIEW_COOKIE, View, read_view
 from clearpath.store import AlertSettings
 
@@ -148,3 +150,46 @@ def test_watching_began_when_the_first_route_was_saved(home, monkeypatch):
     jane.post("/api/clear", json={"camera": CAMERA, "taken_ms": 1000, "approved": True})
     assert home.store.list_routes("jane")[0].updated_at == start + 60
     assert jane.get("/api/history").json()["since_ms"] == start * 1000
+
+
+# ── The way back ──────────────────────────────────────────────────────────
+
+
+def back(page) -> str | None:
+    found = re.search(r'<a class="back" id="page-back" href="([^"]*)">', page.text)
+    return found and found[1]
+
+
+def test_every_page_but_home_has_a_way_back(home):
+    jane = home.link("jane")
+    assert back(jane.get("/")) is None
+    for link in pages.NAV[1:]:
+        assert back(jane.get(link.href)) == "/", link.href
+    for link in pages.SETTINGS:
+        page = jane.get(link.href)
+        assert back(page) == "/settings" and "Back to Settings" in page.text, link.href
+    assert back(jane.get("/week")) == back(jane.get("/device-code")) == "/notifications"
+    # A form that answers at its own address.
+    assert back(jane.post("/device-code")) == "/notifications"
+    assert back(jane.post("/account/delete", data={})) == "/settings"
+
+
+def test_simple_view_has_the_way_back_too(home):
+    jane = home.link("jane")
+    jane.post("/display", data={"theme": "dark", "text": "normal", "layout": "simple"})
+    assert back(jane.get("/")) is None
+    assert back(jane.get("/history")) == "/" and back(jane.get("/family")) == "/settings"
+
+
+def test_the_way_back_never_leads_to_a_page_someone_cannot_open(home):
+    stranger = home.browser()
+    assert back(stranger.get("/display")) == back(stranger.get("/install")) == "/"
+    assert back(stranger.get("/alerts")) is None  # signed out
+
+
+def test_in_setup_back_goes_to_the_step_before(home):
+    jane = home.link("jane")
+    assert back(jane.get("/setup")) == "/"
+    assert back(jane.get("/routes")) == "/setup"
+    assert back(jane.get("/alerts")) == "/routes"
+    assert back(jane.get("/notifications")) == "/alerts"

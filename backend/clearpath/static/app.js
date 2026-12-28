@@ -79,6 +79,20 @@ export function say(text, kind = "bad") {
   if (text) el.scrollIntoView({ block: "nearest" });
 }
 
+const pageBack = $("page-back");
+const pageBackLabel = pageBack?.textContent;
+
+/** For pages with several steps in one: Back at the top runs `goBack`, or leaves the page again without one. */
+export function setBack(goBack = null) {
+  if (!pageBack) return;
+  pageBack.lastElementChild.textContent = goBack ? t("Back") : pageBackLabel;
+  pageBack.onclick = goBack && ((event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return; // a new tab gets the page above
+    event.preventDefault();
+    goBack();
+  });
+}
+
 /** Changes the page with a soft fade, where the browser can. */
 export function swap(change) {
   if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return change();
@@ -109,6 +123,12 @@ export function when(ms) {
   return t("{day} at {time}", { day: dayName(ms), time });
 }
 
+/** "Today, 7:14 PM" or "Mon, Dec 21", for lists */
+export function briefly(ms) {
+  if (daysAgo(ms) < 2) return `${dayName(ms)}, ${timeOf(ms)}`;
+  return new Date(ms).toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" });
+}
+
 export function sentence(text) {
   return text[0].toUpperCase() + text.slice(1);
 }
@@ -120,8 +140,8 @@ export const imageUrl = (kind, camera, takenMs) => `/api/${kind}?${new URLSearch
 
 export const svgPoints = (points) => points.map(([x, y]) => `${x * 100},${y * 100}`).join(" ");
 
-/** A camera picture with the route and a yellow box drawn on it, if given. */
-export function stage({ src, alt, route = null, box = null, onerror = null }) {
+/** A camera picture with the route and a yellow box drawn on it, if given. `label` says what is in the box. */
+export function stage({ src, alt, route = null, box = null, label = "", onerror = null }) {
   const el = element("div", { className: "stage loading" });
   const done = () => el.classList.remove("loading");
   const failed = (event) => {
@@ -143,6 +163,8 @@ export function stage({ src, alt, route = null, box = null, onerror = null }) {
     const [left, top, right, bottom] = box.map((share) => share * 100);
     const mark = element("div", { className: "box" });
     Object.assign(mark.style, { left: `${left}%`, top: `${top}%`, width: `${right - left}%`, height: `${bottom - top}%` });
+    // On whichever side of the picture has the room, so a long label stays inside it.
+    if (label) mark.append(element("span", { className: `name${left > 50 ? " end" : ""}${top < 25 ? " below" : ""}`, ariaHidden: "true" }, label));
     el.append(mark);
   }
   return el;

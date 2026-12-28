@@ -2,7 +2,7 @@
 // and see what ClearPath has found on it since. With one route the page opens on it.
 // With more routes or cameras it opens on a list of them.
 // Corners are kept as shares of the picture's width and height (0 to 1).
-import { $, api, button, element, icon, imageUrl, say, send, sentence, stage, svgPoints, t, tag, when } from "./app.js";
+import { $, api, button, element, icon, imageUrl, say, send, sentence, setBack, stage, svgPoints, t, tag, when } from "./app.js";
 import { wrong } from "./mistake.js";
 import { routeState } from "./route-state.js";
 import { obstruction } from "./tasks.js";
@@ -19,7 +19,9 @@ let drawing = null; // { camera, route (null for a new one), takenMs, start, poi
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-function show(name) {
+/** `goBack` is what Back at the top of the page does here, if it isn't leaving the page. */
+function show(name, goBack = null) {
+  setBack(goBack);
   for (const id of sections) $(id).hidden = id !== name;
   say("");
   window.scrollTo(0, 0);
@@ -137,8 +139,6 @@ function showPick(only = null, route = null, purpose = "route") {
     list.append(grid, element("div", { className: "actions" }, more));
   });
   $("no-pictures").hidden = choices.length > 0;
-  $("cancel-pick").hidden = !allRoutes().length && cameras.length < 2;
-  $("cancel-pick").onclick = () => showSaved(only, route?.id);
   $("refresh").onclick = async () => {
     try {
       await load();
@@ -147,7 +147,7 @@ function showPick(only = null, route = null, purpose = "route") {
       say(error.message);
     }
   };
-  show("pick");
+  show("pick", allRoutes().length || cameras.length > 1 ? () => showSaved(only, route?.id) : null);
   if (!cameras.some((c) => c.pictures.length)) waitForPictures(() => showPick(only, route, purpose));
 }
 
@@ -166,7 +166,7 @@ function waitForPictures(found) {
 
 /** Without `takenMs`, ClearPath also picks the picture. */
 async function newView(camera, route, takenMs = null) {
-  show("looking");
+  show("looking", () => showSaved(camera.id, route.id));
   const query = new URLSearchParams({ camera: camera.id, route: route.id, ...(takenMs ? { taken_ms: takenMs } : {}) });
   try {
     return await api(`/api/route/new-view?${query}`);
@@ -226,7 +226,8 @@ function startDrawing(camera, route, takenMs, kind, found = null) {
   $("save").textContent = saveLabel();
   $("save").disabled = !canSave();
   renderHandles();
-  show("draw");
+  // Back to where the picture came from: the list of pictures, or the route it's approved for.
+  show("draw", kind === "reference" || found ? () => showSaved(camera.id, route?.id) : () => showPick(camera.id, route));
 }
 
 /** For a route ClearPath found, pressing the button is also how the resident says the floor is empty. */
@@ -408,7 +409,7 @@ function showClear(camera, route, takenMs) {
       $("clear-save").disabled = false;
     }
   };
-  show("clear");
+  show("clear", () => showPick(camera.id, route, "light"));
 }
 
 const removeClear = (camera, route, takenMs) =>
@@ -540,7 +541,6 @@ function showRoute({ camera, route }, only) {
     ),
   );
   $("route-title").textContent = only ? route.name : route.where || route.name;
-  $("all-routes").hidden = only;
   $("one-route").replaceChildren(
     ...statusOf(camera, route),
     element("div", { className: "actions" }, ...(moved ? [button(t("Update the route"), () => updateRoute(camera, route))] : []), checkAgain(camera, route)),
@@ -563,7 +563,7 @@ function showRoute({ camera, route }, only) {
     clearPictures(camera, route),
     manage,
   );
-  show("route");
+  show("route", only ? null : showList);
 }
 
 function checkAgain(camera, route) {
@@ -642,7 +642,6 @@ function showList() {
 // ── Start ────────────────────────────────────────────────────────────────
 
 $("band").style.height = `${TOP_BAND * 100}%`;
-$("all-routes").onclick = showList;
 $("remove-corner").onclick = removeCorner;
 $("reset").onclick = () => {
   drawing.points = drawing.start.map((p) => [...p]);
@@ -651,7 +650,7 @@ $("reset").onclick = () => {
 };
 $("approve").onchange = () => ($("save").disabled = !canSave());
 $("save").onclick = save;
-$("back").onclick = () => showPick(drawing.camera.id, drawing.route);
+$("other-picture").onclick = () => showPick(drawing.camera.id, drawing.route);
 
 load()
   .then(() => {

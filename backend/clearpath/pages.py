@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse
@@ -92,6 +92,44 @@ SETTINGS = [
     Link("install", "/install", later("Put ClearPath on your phone"), "phone", later("Open it from your home screen, like any app")),
     Link("delete", "/account/delete", later("Delete account"), "account", later("Remove ClearPath and everything it has saved")),
 ]
+
+
+# ── The way back ───────────────────────────────────────────────────────────
+
+# Where Back goes, at the top of each page: always one page up, so it's the same however someone got there.
+# Phones that open ClearPath from the home screen have no back button of their own. A page made of several
+# steps takes this same link over for the step it's on (setBack in app.js).
+PARENTS = {
+    **{link.href: "/" for link in NAV[1:]},
+    **{link.href: "/settings" for link in SETTINGS},
+    "/setup": "/",
+    "/code": "/",
+    "/device-code": "/notifications",
+    "/week": "/notifications",
+    "/shared/notifications": "/shared",
+    "/shared/device-code": "/shared",
+    "/shared/week": "/shared/notifications",
+}
+SETUP_PARENTS = {"/routes": "/setup", "/alerts": "/routes", "/notifications": "/alerts"}
+_NAMES = {"/": later("Home"), **{link.href: link.label for link in (*NAV, *SETTINGS)}}
+
+
+def _back(view: View, active: str | None, resident: bool) -> str:
+    if view.in_setup and view.path in SETUP_PARENTS:
+        parent = SETUP_PARENTS[view.path]
+    else:
+        # A form that answers at its own address, such as /alerts/code, belongs to Settings too.
+        parent = PARENTS.get(view.path, "/settings" if active == "settings" and resident else None)
+    if parent is None:
+        return ""
+    if parent == "/settings" and not resident:
+        parent = "/"  # /display and /install are for everyone, Settings isn't
+    name = _NAMES.get(parent)
+    label = t("Back to {page}", page=t(name)) if name and not view.in_setup else t("Back")
+    # Which home, for someone who helps in several. The page with all of them has it after the #.
+    if parent.startswith("/shared") and (home := parse_qs(view.address.partition("?")[2]).get("home")):
+        parent += ("#" if parent == "/shared" else "?home=") + quote(home[0], safe="")
+    return f'<a class="back" id="page-back" href="{html.escape(parent)}">{icon("back")}<span>{label}</span></a>'
 
 
 # ── How this device shows ClearPath ────────────────────────────────────────
@@ -225,6 +263,7 @@ def render(
     `wide` is for pages whose content uses <div class="columns"> on a computer."""
     view = current_view()
     before = after = way_back = ""
+    back = "" if status == 401 else _back(view, active, bool(nav))  # signed out: there is nothing to go back to
     if nav and view.in_setup and (step := SETUP_PAGES.get(view.path)):
         nav = ()  # nothing to wander off to; "Finish later" is the way out
         before = _setup_bar(step) + (translated(_SETUP_NEXT) if step < 3 else "")
@@ -257,6 +296,7 @@ def render(
 {_nav(nav, active) if nav else way_back}
 </header>
 <main id="main">
+{back}
 {f'<noscript><p class="note">{t("This page needs JavaScript. Please turn it on and reload.")}</p></noscript>' if scripts else ""}
 {before}
 {body}
