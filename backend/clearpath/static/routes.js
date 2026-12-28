@@ -12,7 +12,7 @@ const MAX_CORNERS = 20;
 const PAGE_SIZE = 12;
 const START_SHAPE = [[0.38, 0.45], [0.62, 0.45], [0.78, 0.92], [0.22, 0.92]];
 
-const sections = ["loading", "looking", "pick", "draw", "clear", "saved", "route"];
+const sections = ["loading", "choose", "looking", "pick", "draw", "clear", "saved", "route"];
 
 let cameras = [];
 let drawing = null; // { camera, route (null for a new one), takenMs, start, points, selected }
@@ -105,14 +105,57 @@ const PICK = {
   },
 };
 
+/** Nothing is saved from a camera until it's chosen here. */
+async function showChoose() {
+  const list = $("choices");
+  const row = (camera) =>
+    element(
+      "li",
+      { className: "row" },
+      icon("camera"),
+      element("span", {}, element("strong", {}, camera.name)),
+      button(t("Use this camera"), async (event) => {
+        event.target.disabled = true;
+        try {
+          await send("POST", "/api/camera", { camera: camera.id, use: true });
+          await load();
+          showPick(camera.id);
+        } catch (error) {
+          say(error.message);
+          event.target.disabled = false;
+        }
+      }, "secondary small"),
+    );
+  const known = cameras.filter((c) => !c.chosen);
+  list.replaceChildren(...known.map(row));
+  $("finding").hidden = false;
+  $("none").hidden = true;
+  show("choose", cameras.some((c) => c.chosen) ? showList : null);
+  let problem = "";
+  try {
+    const found = (await api("/api/cameras/ring")).cameras;
+    list.append(...found.map(row));
+  } catch (error) {
+    problem = error.message;
+  }
+  if ($("choose").hidden) return;
+  $("finding").hidden = true;
+  $("none").hidden = list.childElementCount > 0 || Boolean(problem);
+  if (problem) say(problem);
+}
+
 /** `only` limits it to one camera. `route` is the one the picture is for, or null for a new one. */
 function showPick(only = null, route = null, purpose = "route") {
+  if (!only && !cameras.some((c) => c.chosen)) {
+    showChoose();
+    return;
+  }
   const { title, text, choose } = PICK[purpose];
   $("pick-title").textContent = title;
   $("pick-text").textContent = text;
   const list = $("cameras");
   list.replaceChildren();
-  const choices = cameras.filter((c) => (only ? c.id === only : !c.off));
+  const choices = cameras.filter((c) => (only ? c.id === only : c.chosen));
   choices.forEach((camera) => {
     if (cameras.length > 1) list.append(element("h2", {}, camera.name));
     if (!camera.pictures.length) {
@@ -340,7 +383,7 @@ async function save() {
     const name = $("route-name").value.trim();
     const saved = await send("PUT", "/api/route", {
       camera: camera.id,
-      route: route ? route.id : "new",
+      ...(route ? { route: route.id, version: route.version } : { route: "new" }),
       taken_ms: takenMs,
       points,
       approved: canSave(),
@@ -400,7 +443,7 @@ function showClear(camera, route, takenMs) {
   $("clear-save").onclick = async () => {
     $("clear-save").disabled = true;
     try {
-      await send("POST", "/api/clear", { camera: camera.id, route: route.id, taken_ms: takenMs, approved: true });
+      await send("POST", "/api/clear", { camera: camera.id, route: route.id, version: route.version, taken_ms: takenMs, approved: true });
       await load();
       goBack();
       say(t("Saved as a clear picture. If that was a mistake, you can remove it under Clear pictures."), "");
@@ -414,7 +457,7 @@ function showClear(camera, route, takenMs) {
 
 const removeClear = (camera, route, takenMs) =>
   change(
-    () => send("POST", "/api/clear/remove", { camera: camera.id, route: route.id, taken_ms: takenMs }),
+    () => send("POST", "/api/clear/remove", { camera: camera.id, route: route.id, version: route.version, taken_ms: takenMs }),
     () => showSaved(camera.id, route.id),
     t("Removed. ClearPath will check the route afresh with the next picture."),
   );
@@ -514,7 +557,7 @@ function showRoute({ camera, route }, only) {
         renameForm(
           t("Name of this route"),
           route.name,
-          (name) => change(() => send("POST", "/api/route/name", { camera: camera.id, route: route.id, name }), again, t("Saved.")),
+          (name) => change(() => send("POST", "/api/route/name", { camera: camera.id, route: route.id, version: route.version, name }), again, t("Saved.")),
           again,
         ),
       ),
@@ -526,7 +569,7 @@ function showRoute({ camera, route }, only) {
         t("Remove the route {name}?", route),
         t("ClearPath stops watching it, and its clear pictures are deleted. What it noticed stays in History for a while."),
         t("Remove this route"),
-        () => change(() => send("POST", "/api/route/remove", { camera: camera.id, route: route.id }), () => (allRoutes().length ? showSaved() : showPick()), t("The route is removed.")),
+        () => change(() => send("POST", "/api/route/remove", { camera: camera.id, route: route.id, version: route.version }), () => (allRoutes().length ? showSaved() : showPick()), t("The route is removed.")),
         again,
       ),
     );
@@ -600,10 +643,10 @@ function cameraPart(camera) {
   const head = element("h2", {}, camera.name);
   const part = element("section", { className: "camera" }, head);
   const update = (body, done) => change(() => send("POST", "/api/camera", { camera: camera.id, ...body }), showList, done);
-  if (camera.off) {
+  if (!camera.chosen) {
     part.append(
-      element("p", {}, t("Not used. ClearPath keeps no pictures from this camera.")),
-      element("div", { className: "actions" }, button(t("Use this camera"), () => update({ off: false }, t("{name} is in use again. Its next picture appears after it sees motion.", camera)), "secondary")),
+      element("p", {}, camera.off ? t("Not used. ClearPath keeps no pictures from this camera.") : t("Not chosen. ClearPath saves no new pictures from this camera.")),
+      element("div", { className: "actions" }, button(t("Use this camera"), () => update({ use: true }, t("{name} is in use again. Its next picture appears after it sees motion.", camera)), "secondary")),
     );
     return part;
   }
@@ -637,6 +680,7 @@ function cameraPart(camera) {
 function showList() {
   history.replaceState(null, "", "/routes");
   $("routes").replaceChildren(...cameras.map(cameraPart));
+  $("add-camera").onclick = showChoose;
   show("saved");
 }
 
@@ -661,7 +705,7 @@ load()
     const place = find(wanted.get("camera"), wanted.get("route"));
     if (wanted.has("update") && place?.route.status?.problem === "moved") updateRoute(place.camera, place.route);
     else if (allRoutes().length) showSaved(wanted.get("camera"), wanted.get("route"));
-    else if (cameras.some((c) => c.off)) showList();
+    else if (cameras.some((c) => c.off) && !cameras.some((c) => c.chosen)) showList();
     else showPick();
   })
   .catch((error) => {

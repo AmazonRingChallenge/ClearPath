@@ -1,0 +1,11 @@
+# For running the tests and checks. The versions in the bundle are the ones that get tested.
+-c requirements.txt
+-r requirements.in
+boto3>=1.35
+pytest>=8
+pytest-xdist>=3
+uvicorn>=0.30
+moto[dynamodb,s3,sqs]>=5
+setuptools>=69
+ruff>=0.9
+pip-audit>=2.8

@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from .deletion import forget_if_gone
 from .i18n import t
 from .learning import MAX_LESSONS, apply_lessons, habits
 from .pages import NAV, PRIVATE, load, render, signed_out
@@ -46,9 +47,7 @@ def create_router(store: Store) -> APIRouter:
     json_only = [Depends(require_json)]
 
     def still_linked(account_id: str) -> None:
-        if store.get_linked(account_id) is None:
-            # The resident removed ClearPath while this was saving. Keep nothing.
-            store.delete_account(account_id)
+        if forget_if_gone(store, None, account_id):
             raise HTTPException(401, t("Please sign in again."))
 
     def change_watches(account_id: str, camera: str, change) -> None:
@@ -164,9 +163,15 @@ def create_router(store: Store) -> APIRouter:
     @router.post("/api/habits/hide", dependencies=json_only)
     def hide_habit(session: SignedIn, body: LessonInput) -> dict:
         account_id = session.account.account_id
-        if not body.id.startswith("habit-"):
+        now_ms, lessons = int(time.time() * 1000), store.list_lessons(account_id)
+        # Only a tip that is shown now, so nobody can fill the list with others.
+        if body.id not in {h.id for h in habits(store.list_findings(account_id), lessons, now_ms)}:
+            if body.id in {x.id for x in lessons if x.kind == "habit"}:
+                return {"status": "hidden"}  # pressed twice
             raise HTTPException(422, t("That isn't a tip."))
-        store.put_lesson(Lesson(account_id, body.id, "habit", int(time.time() * 1000)))
+        store.put_lesson(Lesson(account_id, body.id, "habit", now_ms))
+        for old in store.list_lessons(account_id)[MAX_LESSONS:]:
+            store.delete_lesson(account_id, old.id)
         still_linked(account_id)
         return {"status": "hidden"}
 

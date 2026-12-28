@@ -1,13 +1,16 @@
 // A small moment when something flagged is gone again: a few bubbles rising over the big picture.
-const KEY = "clearpath-open"; // the findings that were open when this device last looked
+const KEY = "clearpath-open"; // the findings that were open when this device last looked. tidy.js removes it.
+const KEEP = 7 * 86_400_000;
 const COLORS = ["#ff7a2e", "#86e0ae", "#ffd9b8", "#fff"];
 
 /** Whether something this device showed as open has cleared since. Also remembers what's open now. */
-export function justCleared(findings) {
+export function justCleared(findings, home) {
   let before = [];
   try {
-    before = JSON.parse(localStorage.getItem(KEY)) ?? [];
-    localStorage.setItem(KEY, JSON.stringify(findings.filter((f) => !f.ended).map((f) => f.id)));
+    const kept = JSON.parse(localStorage.getItem(KEY));
+    // Not what was open in another home, for a device that several people use.
+    if (kept?.home === home && Date.now() - kept.at < KEEP) before = kept.open;
+    localStorage.setItem(KEY, JSON.stringify({ home, at: Date.now(), open: findings.filter((f) => !f.ended).map((f) => f.id) }));
   } catch {
     // No storage, such as in a private window: no bubbles.
   }

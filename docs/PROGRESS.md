@@ -12,7 +12,9 @@ The new look, history, email alerts and family access have been on staging since
 
 Everything from December 27 (Steps 15 and 16) has been on staging since that evening, and phone notifications work on Jason's phone.
 
-**Next step: Step 17**, one upload with the new home page, the Back buttons and following a camera that moved.
+An outside audit on December 28 listed 28 problems to solve before launch. All are fixed in code except the Apple/Google app (not needed for the Ring Appstore) and what only Jason can do, see [After the audit](#after-the-audit).
+
+**Next step: Step 18**, one upload to all three functions. It contains step 17.
 
 Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
 
@@ -39,7 +41,9 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 14 | Family access and tasks | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. Emailed invitations and family alerts need step 13; without it, invitations are links the resident sends | Done |
 | 15 | Everything from December 27, with Spanish and the orange logo | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 42 MB, under the 50 MB limit for a direct upload | Done |
 | 16 | Reminder timer (EventBridge) | Schedule `cron(0/15 * * * ? *)` that runs `clearpath-staging-worker` with the input `{"clearpath": "reminders"}`. Without it there is no bedtime check, weekly summary or next family turn. Do step 15 first | Done |
-| 17 | New home page, Back buttons and following a moved camera | New code zip on `clearpath-staging-api` and `clearpath-staging-worker`, right after each other. No new settings or permissions | **Next** |
+| 17 | New home page, Back buttons and following a moved camera | New code zip on `clearpath-staging-api` and `clearpath-staging-worker`, right after each other. No new settings or permissions | Done or part of step 18 |
+| 18 | Everything from the audit | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then open `<base>/readyz` and expect `{"status":"ok"}` | **Next** |
+| 19 | Alarms | Three alarms and a budget, see "Alarms by hand" in [OPERATIONS.md](OPERATIONS.md) | After 18 |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -58,6 +62,14 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Account Link URL | `<base>/ring/link` |
 | Token Exchange URL | `<base>/oauth/token` |
 | Webhook URL | `<base>/webhooks/ring` |
+
+## After the audit
+
+What only Jason can do. None of it blocks step 18.
+
+- [ ] Read `<base>/privacy`, `/terms` and `/support`. Give the business name and a contact address, and have the texts approved. Then set `CLEARPATH_OPERATOR`, `CLEARPATH_SUPPORT_EMAIL` and `CLEARPATH_POLICY_DATE` (such as `2027-01-15`) on `clearpath-staging-api`. Until then the pages say "draft".
+- [ ] Protect `main` in GitHub, so nothing gets in without a pull request and green checks.
+- [ ] Before launch: a production stack made with `infra/`, not by hand. It has narrower permissions, all alarms and backups. Practise restoring a backup once.
 
 ## Code
 
@@ -89,7 +101,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 - Created: "ClearPath", Public, scope Cameras and Doorbells only. Ring camera and sensor are set up on the development account.
 - Done: General and Compatibility listing fields (Customer: Home, Device: Camera, Indoor).
 - Done: staging account-linking URLs and the webhook URL.
-- Still needed: media assets, plus privacy policy, support and terms pages (needs a small website).
+- Still needed: media assets. The privacy policy, support and terms pages are part of the app now (`<base>/privacy`, `/support`, `/terms`), as drafts.
 - Portal text fields reject the bullet character and straight apostrophes. Use hyphens.
 
 ## Open questions
@@ -106,6 +118,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-28 | Fixed the findings of the production readiness audit: only chosen cameras are saved, nothing is lost or sent twice when something fails, old "clear" answers no longer look new, limits and checks on every entrance, alarms, locked versions, draft privacy policy and terms. |
 | 2026-12-27 | When the camera moves, ClearPath notifies the resident and finds the route in the new view for them to confirm. |
 | 2026-12-27 | Spanish added everywhere, and all December features put together for one pull request and one upload. |
 | 2026-12-27 | Object names, "This was wrong" and habit tips built, on one branch with the other December features. |

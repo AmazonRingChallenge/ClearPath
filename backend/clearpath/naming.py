@@ -104,7 +104,7 @@ def object_namer() -> ObjectNamer:
 
 
 def _crop(content: bytes, box: list[float]) -> np.ndarray:
-    image = Image.open(io.BytesIO(content)).convert("RGB")
+    image = Image.open(io.BytesIO(content), formats=["JPEG"]).convert("RGB")
     left, right = box[0] * image.width, box[2] * image.width
     top, bottom = box[1] * image.height, box[3] * image.height
     side = min(max(right - left, bottom - top, 16) * AROUND, *image.size)

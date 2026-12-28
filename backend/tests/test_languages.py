@@ -10,6 +10,8 @@ from test_alerts import Home as EmailHome
 from test_reminders import World
 from test_walking_routes import CAMERA, Home, save
 
+from helpers import press
+
 from clearpath.emails import NOT_MEDICAL
 from clearpath.i18n import COOKIE, LANGUAGES, language_of, pick_language, speaking, t
 from clearpath.places import Places
@@ -157,7 +159,7 @@ def test_a_new_device_starts_in_the_same_language(home):
     jane.post("/language", data={"language": "es"})
     code = re.search(r'class="code">([\w-]+)<', jane.post("/device-code").text)[1]
     phone = home.browser()
-    phone.post("/code", data={"code": code})
+    press(phone, "/code", {"code": code})
     assert '<html lang="es"' in phone.get("/").text
 
 

@@ -6,6 +6,8 @@ There is no official SDK. Every call sends User-Agent and Hardware_Id
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -14,15 +16,31 @@ import httpx
 
 from .crypto import account_hardware_id, app_hardware_id
 
-OAUTH_TOKEN_URL = "https://oauth.ring.com/oauth/token"
+OAUTH_TOKEN_URL = "https://oauth.ring.com/oauth/token"  # noqa: S105
 API_BASE_URL = "https://api.amazonvision.com"
 DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+# A refresh in all, however slowly the answer arrives. It has to end before its lock does (tokens.py).
+REFRESH_SECONDS = 20
+MAX_REPLY_BYTES = 1_000_000
+MAX_IMAGE_BYTES = 20_000_000
+
+
+def error_code(body: str) -> str:
+    """Ring's short code for what went wrong, such as "invalid_grant". Anything else in an answer could
+    hold a token, an address or an id, and this ends up in the logs."""
+    try:
+        doc = json.loads(body[:10_000])
+    except ValueError:
+        return ""
+    errors = doc.get("errors") if isinstance(doc, dict) else None
+    first = errors[0] if isinstance(errors, list) and errors else doc
+    code = (first.get("code") or first.get("error")) if isinstance(first, dict) else None
+    return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z][A-Za-z_-]{1,39}", code) else ""
 
 
 class RingError(Exception):
     def __init__(self, label: str, status: int, body: str = "", retry_after: str | None = None):
-        # The body goes to logs only; never echo it to a browser.
-        super().__init__(f"{label} failed: {status} {body[:500]}")
+        super().__init__(f"{label} failed: {status} {error_code(body) or ''}".rstrip())
         self.status = status
         self.retry_after = retry_after
 
@@ -51,7 +69,7 @@ class TokenResponse:
     def from_json(cls, data: dict[str, Any], fallback_refresh: str | None = None) -> "TokenResponse":
         refresh = data.get("refresh_token") or fallback_refresh
         if not data.get("access_token") or not refresh:
-            raise RingError("token response", 502, "missing access_token or refresh_token")
+            raise RingError("token response", 502, "")
         return cls(
             access_token=data["access_token"],
             refresh_token=refresh,
@@ -87,6 +105,20 @@ class RingClient:
             return
         raise RingError(label, res.status_code, res.text, res.headers.get("Retry-After"))
 
+    def _read(self, method: str, url: str, seconds: float, max_bytes: int, **request: Any) -> httpx.Response:
+        """A request with a limit on the whole answer. httpx's own timeouts start again with every piece."""
+        deadline, parts, size = time.monotonic() + seconds, [], 0
+        with self.http.stream(method, url, **request) as res:
+            for part in res.iter_bytes():
+                parts.append(part)
+                size += len(part)
+                if size > max_bytes:
+                    raise RingError("answer too large", 502)
+                if time.monotonic() > deadline:
+                    raise httpx.ReadTimeout("the whole answer took too long")
+        headers = [(k, v) for k, v in res.headers.multi_items() if k.lower() not in ("content-encoding", "content-length")]
+        return httpx.Response(res.status_code, headers=headers, content=b"".join(parts), request=res.request)
+
     # ── OAuth ──────────────────────────────────────────────────────────────
     def exchange_code(self, code: str) -> TokenResponse:
         res = self.http.post(
@@ -104,8 +136,11 @@ class RingClient:
 
     def refresh(self, refresh_token: str, account_id: str) -> TokenResponse:
         """Ring rotates refresh tokens: the caller must store the returned pair."""
-        res = self.http.post(
+        res = self._read(
+            "POST",
             OAUTH_TOKEN_URL,
+            REFRESH_SECONDS,
+            MAX_REPLY_BYTES,
             headers=self._headers(account_hardware_id(account_id)),
             data={
                 "grant_type": "refresh_token",
@@ -221,15 +256,15 @@ class RingClient:
         )
         if res.status_code != 303:
             self._raise_for("image download", res)
-            raise RingError("image download", res.status_code, "expected a 303 redirect")
+            raise RingError("image download", res.status_code)
         location = res.headers.get("Location")
         if not location or not location.startswith("https://"):
-            raise RingError("image download", 502, "missing or non-HTTPS redirect")
+            raise RingError("image download", 502)
 
-        media = self.http.get(location, headers={"User-Agent": self.user_agent})
+        media = self._read("GET", location, 30, MAX_IMAGE_BYTES, headers={"User-Agent": self.user_agent})
         if not media.is_success:
             # Don't log the pre-signed URL: it carries credentials.
-            raise RingError("image fetch", media.status_code, "")
+            raise RingError("image fetch", media.status_code)
         ts = media.headers.get("x-media-timestamp")
         return Image(
             content=media.content,

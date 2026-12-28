@@ -12,7 +12,7 @@ from clearpath.capture import ImageCapture, ImageNotReady
 from clearpath.images import MemoryImageStore, S3ImageStore, image_key
 from clearpath.logs import ExtraFieldsFormatter
 from clearpath.ring_client import OAUTH_TOKEN_URL, RingClient
-from clearpath.store import MemoryStore, TokenRecord
+from clearpath.store import Camera, MemoryStore, TokenRecord
 from clearpath.worker import handle_event
 
 ACCOUNT, DEVICE = "acct-1", "cam-1"
@@ -53,6 +53,7 @@ def setup(*statuses, images=True, **kwargs):
     ring = RingClient("cid", "sec", "ClearPath/test", httpx.Client(transport=httpx.MockTransport(fake)))
     store = MemoryStore()
     store.linked[ACCOUNT] = TokenRecord(ACCOUNT, "tok", "rt", int(time.time()) + 9999, 0)
+    store.put_camera(Camera(ACCOUNT, DEVICE, allowed_until=EVENT_MS))  # chosen, for a very long time
     sleeps = []
     capture = ImageCapture(
         store, ring, MemoryImageStore() if images else None, sleep=sleeps.append, now=lambda: EVENT_MS / 1000 + 10
@@ -124,7 +125,7 @@ def test_works_without_a_bucket():
 def test_glass_break_and_unlinked_accounts_get_no_image():
     fake, store, capture, _ = setup()
     handle_event(motion(sub_type="glass_break"), store, capture)
-    store.delete_account(ACCOUNT)
+    store.unlink(ACCOUNT)
     handle_event(motion(), store, capture)
     assert fake.requests == []
 
@@ -164,6 +165,7 @@ def test_worker_handler_returns_only_the_event_without_an_image(monkeypatch):
     _, store, capture, _ = setup(*[416] * 4)
     monkeypatch.setattr(handlers, "_store", lambda: store)
     monkeypatch.setattr(handlers, "_capture", lambda: capture)
+    monkeypatch.setattr(handlers, "_ring", lambda: capture.ring)
 
     class Context:
         def get_remaining_time_in_millis(self):

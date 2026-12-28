@@ -128,15 +128,30 @@ def look_at_invite(store: Store, token: str) -> Member | None:
     return member
 
 
-def join(store: Store, request: Request, response: Response, token: str) -> Member | None:
+def _joined_just_now(store: Store, token: str, attempt: str) -> Member | None:
+    """Whose invitation this browser used a moment ago, if the answer got lost on the way."""
+    parts = unpack(token, 2)
+    member = store.get_member(parts[0], parts[1]) if parts and attempt else None
+    if member is None or not member.used_hash or not member.used_by or member.used_until <= time.time():
+        return None
+    same = secrets.compare_digest(member.used_hash, _hash(parts[2])) and secrets.compare_digest(member.used_by, _hash(attempt))
+    return member if same and store.get_linked(member.account_id) else None
+
+
+def join(store: Store, request: Request, response: Response, token: str, attempt: str = "") -> Member | None:
     """Use the invitation up and sign this browser in, next to the homes it's already signed in to.
+    `attempt` is a secret of the page that asks: with it, the same page can ask again for a few minutes.
     Raises HomesFull, with the invitation still unused, if there's no room."""
     invited = look_at_invite(store, token)
     if invited is None:
-        return None
+        if again := _joined_just_now(store, token, attempt):
+            _carry_out(store, response, _plan(store, request, [again]))
+        return again
     plan = _plan(store, request, [invited])
     account_id, member_id, secret = unpack(token, 2)
-    member = store.accept_invite(account_id, member_id, _hash(secret))
+    session = _hash(plan.new[0][1])
+    used_by = _hash(attempt) if attempt else ""
+    member = store.accept_invite(account_id, member_id, _hash(secret), session, SESSION_SECONDS, used_by)
     if member is None:  # someone else used it, or the resident removed them, a moment ago
         return None
     _carry_out(store, response, plan)

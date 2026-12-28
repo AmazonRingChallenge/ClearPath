@@ -1,11 +1,11 @@
 // Home: how the route is now, and what to do about it.
-import { $, api, briefly, button, element, icon, imageUrl, say, send, locale, sentence, stage, swap, t, tag, when } from "./app.js";
+import { $, api, briefly, button, element, icon, imageUrl, keepingFocus, say, send, locale, sentence, stage, swap, t, tag, when } from "./app.js";
 import { celebrate, justCleared } from "./celebrate.js";
 import { clearPicture, compare } from "./compare.js";
 import { addDays, daysBetween, dayState, quietSince } from "./days.js";
 import { live } from "./live.js";
 import { wrong } from "./mistake.js";
-import { routeState } from "./route-state.js";
+import { outOfTouch, routeState } from "./route-state.js";
 import { obstruction, taskTag, taskText, thing, thingIcon } from "./tasks.js";
 
 const SIGNS = { clear: "check", attention: "alert", problem: "camera", setup: "route", waiting: "history" };
@@ -126,6 +126,7 @@ function attentionCard({ camera, route }, found, family, only) {
   const task = family.tasks[found.id];
   const clear = clearPicture({ route }, found.first_ms);
   const card = element("section", { className: "card view" });
+  card.dataset.key = found.id;
   const facts = {
     src: imageUrl("picture", camera.id, found.seen_ms),
     alt: t("Newest picture of the walking route, with a box around the possible obstruction"),
@@ -299,7 +300,7 @@ let drawn = false; // whether the page has shown something yet
 
 function put(content, title, cleared) {
   const change = () => {
-    $("home").replaceChildren(content);
+    keepingFocus($("home"), () => $("home").replaceChildren(content));
     if (cleared) celebrate($("home"));
   };
   if (drawn) swap(change);
@@ -310,21 +311,29 @@ function put(content, title, cleared) {
   if ($("status").textContent !== news) $("status").textContent = news;
 }
 
+let latest = null; // what the server said last
+let silentSince = null; // when it last answered, if that's too long ago
+let shown = ""; // the answers on the page, to notice when only the time has changed them
+
 async function show() {
-  const [{ cameras }, { findings, since_ms }, family, { habits }] = await Promise.all([
-    api("/api/cameras"),
-    api("/api/history"),
-    api("/api/tasks"),
-    api("/api/habits"),
-  ]);
+  latest = await Promise.all([api("/api/cameras"), api("/api/history"), api("/api/tasks"), api("/api/habits")]);
+  silentSince = null;
+  draw();
+}
+
+const answers = () => JSON.stringify([silentSince, latest[0].cameras.map((c) => c.routes.map((route) => routeState({ route })))]);
+
+function draw() {
+  const [{ cameras }, { findings, since_ms, home }, family, { habits }] = latest;
+  shown = answers();
   const places = cameras.flatMap((camera) => camera.routes.map((route) => ({ camera, route, state: routeState({ route }) })));
   const states = [...places].sort((a, b) => URGENCY.indexOf(a.state.kind) - URGENCY.indexOf(b.state.kind));
   const [first] = states;
-  const state = first ? overall(states) : routeState({ route: null });
-
-  const cleared = justCleared(findings) && state.kind === "clear";
+  let state = first ? overall(states) : routeState({ route: null });
+  const cleared = justCleared(findings, home) && state.kind === "clear";
   if (state.kind !== "attention") pictureOpen = false;
   if (SIMPLE) {
+    if (silentSince) state = outOfTouch(state, silentSince);
     put(simpleHome(state, first), state.title, cleared);
     return;
   }
@@ -332,6 +341,7 @@ async function show() {
   const flagged = states.flatMap((place) => (place.route.status?.obstructions ?? []).map((found) => ({ place, found })));
   const only = flagged.length === 1;
   if (only) state.text = [first.route.where, t("Here since {since}.", { since: when(flagged[0].found.first_ms) })].filter(Boolean).join(". ");
+  if (silentSince) state = outOfTouch(state, silentSince);
   const top = [headline(state)];
   if (state.kind === "problem") top.push(element("div", { className: "actions" }, problemLink(state, first)));
   if (cleared) top.push(element("p", { className: "note" }, t("The spot that was flagged looks clear again.")));
@@ -364,5 +374,17 @@ async function refresh() {
 }
 
 await refresh();
-// Not while someone is typing a name: it would be gone.
-live(() => ($("home").querySelector(".naming") ? undefined : refresh()));
+// Not while someone is typing a name or saying what was wrong: it would be gone.
+const busy = () => $("home").querySelector(".naming, .wrong h3, .wrong select") !== null;
+live(
+  async () => {
+    if (busy()) return false;
+    await show();
+    say("");
+  },
+  (since) => {
+    if (!latest || busy()) return;
+    silentSince = since;
+    if (answers() !== shown) draw();
+  },
+);

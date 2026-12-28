@@ -6,6 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from test_family import store  # noqa: F401  (the same tests on both stores)
 
+from helpers import press, remove
+
 from clearpath import family
 from clearpath.app import Deps, create_app
 from clearpath.config import RingCredentials
@@ -164,10 +166,10 @@ def test_removing_someone_or_the_account_forgets_everything(home):
     assert home.store.get_notify("jane", ann_id) is None and home.store.list_devices("jane", ann_id) == []
     jane.put("/api/notifications/device", json=PHONE)
     code = make_code(jane)
-    home.store.delete_account("jane")
+    remove(home.store, "jane")
     assert home.store.get_notify("jane", RESIDENT_ID) is None and home.store.list_devices("jane", RESIDENT_ID) == []
     home.resident()  # connected again
-    assert TestClient(home.app, base_url=BASE).post("/code", data={"code": code}).status_code == 422
+    assert press(TestClient(home.app, base_url=BASE), "/code", {"code": code}).status_code == 422
 
 
 def test_the_resident_sets_the_order(home):
@@ -203,19 +205,19 @@ def test_a_code_signs_another_device_in_once(home):
     code = make_code(jane)
     phone, other = (TestClient(home.app, base_url=BASE) for _ in range(2))
     assert "Type a code" in phone.get("/notifications").text
-    assert phone.post("/code", data={"code": f" {code.lower()} "}, follow_redirects=False).headers["location"] == "/"
+    assert press(phone, "/code", {"code": f" {code.lower()} "}, follow_redirects=False).headers["location"] == "/"
     assert phone.get("/api/notifications").status_code == 200
-    assert other.post("/code", data={"code": code}).status_code == 422
+    assert press(other, "/code", {"code": code}).status_code == 422
 
 
 def test_an_old_code_and_one_from_another_website_do_nothing(home, monkeypatch):
     jane = home.resident()
     code = make_code(jane)
     phone = TestClient(home.app, base_url=BASE)
-    assert phone.post("/code", data={"code": code}, headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    assert press(phone, "/code", {"code": code}, headers={"sec-fetch-site": "cross-site"}).status_code == 403
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now + 601)
-    assert phone.post("/code", data={"code": code}).status_code == 422
+    assert press(phone, "/code", {"code": code}).status_code == 422
 
 
 def test_a_helpers_code_covers_all_their_homes_but_not_ones_they_left(home):
@@ -224,12 +226,12 @@ def test_a_helpers_code_covers_all_their_homes_but_not_ones_they_left(home):
     ann, _ = home.helper(account="rose", browser=ann)
     phone = TestClient(home.app, base_url=BASE)
     code = make_code(ann, "/shared/device-code")
-    assert phone.post("/code", data={"code": code}).status_code == 200
+    assert press(phone, "/code", {"code": code}).status_code == 200
     assert len(phone.get("/api/shared").json()["homes"]) == 2
     tablet = TestClient(home.app, base_url=BASE)
     code = make_code(ann, "/shared/device-code")
     home.store.remove_member("jane", at_jane)
-    tablet.post("/code", data={"code": code})
+    press(tablet, "/code", {"code": code})
     assert [h["home_name"] for h in tablet.get("/api/shared").json()["homes"]] == ["Rose"]
 
 

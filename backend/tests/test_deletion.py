@@ -9,11 +9,14 @@ from boto3.dynamodb.conditions import Key
 from fastapi.testclient import TestClient
 from moto import mock_aws
 
+from helpers import press, remove
+
 from clearpath.app import Deps, create_app
 from clearpath.capture import ImageCapture
 from clearpath.config import RingCredentials
 from clearpath.crypto import compute_nonce
-from clearpath.deletion import FINISH_EVENT, account_hash
+from clearpath.deletion import account_hash
+from clearpath.jobs import FINISH_DELETION
 from clearpath.events import SqsEventQueue
 from clearpath.images import S3ImageStore, image_key
 from clearpath.ring_client import OAUTH_TOKEN_URL, Image, RingClient
@@ -70,9 +73,9 @@ class World:
         self.store.put_pending(TokenRecord(account, "at", "rt", int(time.time()) + expires_in, 0, "j***e@example.com"))
         t = str(int(time.time() * 1000))
         nonce = compute_nonce(t, account, CREDS.hmac_signing_key)
-        assert browser.post("/ring/link", data={"nonce": nonce, "time": t}).status_code == 200
+        assert press(browser, "/ring/link", {"nonce": nonce, "time": t}).status_code == 200
         self.store.put_pending(TokenRecord(account, "at", "rt", 0, 0))  # a second link in progress
-        self.store.acquire_refresh_lock(account, 10)
+        self.store.acquire_lock(account, "REFRESH_LOCK", 10)
         for taken_ms in (1000, 2000):
             self.images.put(image_key(account, "cam", taken_ms), JPEG)
         self.images.put_reference(account, "cam", 1000, JPEG)
@@ -109,7 +112,7 @@ def delete(browser, confirm="yes"):
 def test_everything_goes_and_the_resident_sees_proof(world):
     jane, bob = world.resident(JANE), world.resident(BOB)
     bobs = sorted(world.traces(BOB))
-    assert len(world.traces(JANE)) == 16
+    assert len(world.traces(JANE)) == 17
     page = jane.get("/account/delete")
     assert page.status_code == 200 and "j***e@example.com" in page.text
 
@@ -170,7 +173,7 @@ def test_the_worker_finishes_what_the_page_could_not(world, monkeypatch):
     page = delete(jane)
     assert "is being deleted" in page.text
     [(event, delay)] = world.sent
-    assert event["data"]["type"] == FINISH_EVENT and delay > 29  # the API's time limit
+    assert event["data"]["type"] == FINISH_DELETION and delay > 29  # the API's time limit
     with pytest.raises(RuntimeError):  # so the queue delivers it again
         handle_event(event, world.store, world.capture)
 
@@ -221,8 +224,9 @@ def test_a_picture_saved_during_the_deletion_is_deleted(world, monkeypatch):
         put(key, content)
 
     monkeypatch.setattr(world.images, "put", deleted_just_before)
-    monkeypatch.setattr(world.capture, "_fetch", lambda *a: Image(JPEG, "image/jpeg", 9000))
-    assert world.capture.after_motion(JANE, "cam", 9000) is None
+    now = int(time.time() * 1000) + 2000  # after the account was connected
+    monkeypatch.setattr(world.capture, "_fetch", lambda *a: Image(JPEG, "image/jpeg", now))
+    assert world.capture.after_motion(JANE, "cam", now) is None
     assert world.traces(JANE) == []
 
 
@@ -236,5 +240,5 @@ def test_more_items_than_one_page_holds(world):
     with world.table.batch_writer() as batch:
         for i in range(30):
             batch.put_item(Item={"PK": f"ACCOUNT#{JANE}", "SK": f"X#{i}", "blob": "x" * 50_000})
-    world.store.delete_account(JANE)
+    remove(world.store, JANE)
     assert world.table.query(KeyConditionExpression=Key("PK").eq(f"ACCOUNT#{JANE}"))["Count"] == 0

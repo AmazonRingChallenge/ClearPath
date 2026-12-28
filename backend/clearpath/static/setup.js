@@ -1,7 +1,7 @@
 // Guided setup on /routes: moves the progress bar as routes.js goes from one step to the next.
 import { $, t } from "./app.js";
 
-const STEPS = { pick: 1, draw: 2, route: 3 };
+const STEPS = { choose: 1, pick: 1, draw: 2, route: 3 };
 
 document.addEventListener("clearpath:step", ({ detail }) => {
   const step = STEPS[detail];

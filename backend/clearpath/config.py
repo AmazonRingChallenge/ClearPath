@@ -29,6 +29,10 @@ class Settings:
     images_bucket: str | None = None
     email_from: str | None = None  # an address verified in SES
     base_url: str | None = None  # where people open ClearPath, for links in emails
+    # For the privacy policy, terms and support pages (legal.py). They say "draft" until the date is set.
+    support_email: str | None = None
+    operator: str | None = None  # the business or person who runs ClearPath
+    policy_date: str | None = None  # YYYY-MM-DD, set once the texts are approved
     app_name: str = "ClearPath"
     app_version: str = "0.1.0"
 
@@ -46,7 +50,25 @@ def load_settings() -> Settings:
         images_bucket=os.environ.get("CLEARPATH_IMAGES_BUCKET"),
         email_from=os.environ.get("CLEARPATH_EMAIL_FROM"),
         base_url=(os.environ.get("CLEARPATH_BASE_URL") or "").rstrip("/") or None,
+        support_email=os.environ.get("CLEARPATH_SUPPORT_EMAIL") or None,
+        operator=os.environ.get("CLEARPATH_OPERATOR") or None,
+        policy_date=os.environ.get("CLEARPATH_POLICY_DATE") or None,
     )
+
+
+def missing_settings(settings: Settings) -> list[str]:
+    """What production can't do without. The names of the environment variables, never their values."""
+    needed = {
+        "CLEARPATH_TABLE": settings.table_name,
+        "CLEARPATH_EVENTS_QUEUE_URL": settings.events_queue_url,
+        "CLEARPATH_IMAGES_BUCKET": settings.images_bucket,
+        "RING_SECRET_ARN": settings.secret_arn,
+        "CLEARPATH_BASE_URL": settings.base_url and settings.base_url.startswith("https://"),
+        "CLEARPATH_SUPPORT_EMAIL": settings.support_email,
+        "CLEARPATH_OPERATOR": settings.operator,
+        "CLEARPATH_POLICY_DATE": settings.policy_date,
+    }
+    return [name for name, value in needed.items() if not value]
 
 
 @lru_cache(maxsize=1)

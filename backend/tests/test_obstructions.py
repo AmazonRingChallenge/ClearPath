@@ -12,9 +12,11 @@ from PIL import Image, ImageDraw, ImageFilter
 from clearpath import detection
 from clearpath.capture import ImageCapture
 from clearpath.detection import Picture, compare, route_mask
+from clearpath.events import MemoryEventQueue
 from clearpath.images import MemoryImageStore, image_key
 from clearpath.obstructions import ObstructionFinder
 from clearpath.store import MemoryStore, TokenRecord, WalkingRoute
+from clearpath.worker import handle_event
 
 ACCOUNT, CAMERA = "jane", "cam-1"
 ROUTE = [(0.42, 0.45), (0.58, 0.45), (0.85, 0.98), (0.15, 0.98)]
@@ -249,7 +251,8 @@ def test_pictures_that_cannot_be_compared_change_nothing(home):
 
 def test_repeated_and_late_pictures_are_skipped(home):
     home.see(5, picture(BOX))
-    assert home.see(5, picture(BOX)) == []
+    [again] = home.see(5, picture(BOX))  # only finishes what may have been cut off
+    assert again.version == 1
     assert home.see(3, picture()) == []
     assert home.things[0].sightings == 1
 
@@ -333,11 +336,21 @@ def test_capture_checks_the_route(home):
     json.dumps(home.things[0].box)
 
 
-def test_a_failed_check_keeps_the_picture_and_does_not_retry(home, caplog):
+def test_a_failed_check_keeps_the_picture_and_is_tried_again(home, caplog):
     class Broken:
         def check(self, *_):
             raise RuntimeError("boom")
 
+    capture = capture_with(Broken(), home.store, home.images)
+    capture.queue = MemoryEventQueue()
     with caplog.at_level(logging.ERROR):
-        assert capture_with(Broken(), home.store, home.images).after_motion(ACCOUNT, CAMERA, START)
+        assert capture.after_motion(ACCOUNT, CAMERA, START)
     assert "route check failed" in caplog.text
+    [again] = capture.queue.events
+    with pytest.raises(RuntimeError):  # so the queue keeps trying, and then sets it aside
+        handle_event(again, home.store, capture)
+    capture.finder = home.finder
+    capture.images.put(image_key(ACCOUNT, CAMERA, START + 9), picture())
+    again["data"]["attributes"]["taken_ms"] = START + 9
+    handle_event(again, home.store, capture)
+    assert home.store.get_watch(ACCOUNT, CAMERA).last_ms == START + 9

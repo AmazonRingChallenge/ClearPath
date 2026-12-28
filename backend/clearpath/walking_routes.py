@@ -3,7 +3,8 @@
   GET  /routes          the page
   POST /sign-out
   GET  /api/cameras     each camera's name, saved pictures and routes
-  POST /api/camera      rename a camera, or turn it off or on
+  GET  /api/cameras/ring    the cameras on the Ring account, to choose from
+  POST /api/camera      choose a camera, rename it, or turn it off or on
   GET  /api/picture     one saved picture
   GET  /api/reference   an approved picture
   GET  /api/route/new-view  after the camera moved: a new picture, and where the route is in it
@@ -13,7 +14,11 @@
   POST /api/clear       approve another picture of the same route, taken in different light
   POST /api/clear/remove    take that back
 
-A request about a route names its camera and `route`, the id from /api/cameras.
+A request about a route names its camera and `route`, the id from /api/cameras. One that changes a
+route also sends the `version` that was on the screen, so that a change made meanwhile in another
+window isn't undone without anyone noticing. Changes to one account happen one at a time (`editing`).
+
+ClearPath only saves pictures from cameras that were chosen here (cameras.py).
 
 Pictures show the inside of a home. Every request here needs a session, and the
 account always comes from that session, never from the browser's input. Pictures
@@ -24,24 +29,34 @@ import logging
 import re
 import secrets
 import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Annotated
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
+from .cameras import PREVIEW_SECONDS, choices_about, device_of, is_chosen
+from .deletion import forget_if_gone
 from .family import clean_name
-from .i18n import t
+from .i18n import later, t
 from .detection import UnreadablePicture
-from .images import ImageStore
-from .limits import limits_for
+from .images import ImageStore, camera_id
+from .limits import NEW_VIEW, Limiter, limits_for
+from .locks import EDIT, held
+from .locks import NEW_VIEW as NEW_VIEW_LOCK
+from .locks import Busy
 from .new_view import Scene, suggest, where_now
 from .pages import NAV, PRIVATE, load, render, signed_out
-from .places import DEFAULT_ROUTE, Places, forget_route, shown
+from .places import DEFAULT_ROUTE, Places, end_findings, forget_route, shown
+from .ring_client import RelinkRequired, RingClient, RingError
 from .sessions import Session, current_session, renew, session_required, sign_out
 from .store import FIRST_ROUTE, Camera, RouteWatch, Store, WalkingRoute
 from .things import phrase
+from .tokens import get_valid_auth
 
 log = logging.getLogger(__name__)
 
@@ -53,10 +68,15 @@ MIN_AREA = 0.005  # share of the picture
 MAX_ALSO_CLEAR = 4  # approved pictures besides the one the route was drawn on
 # One picture can fail to line up because someone is close to the camera.
 MOVED_AFTER = 2
+# A picture that still hasn't been compared after this long: checking is held up.
+BEHIND_MS = 30 * 60 * 1000
+MAX_PICTURES = 300  # for each camera, the newest ones; more than anyone scrolls through
 
 _CAMERA = re.compile(r"[A-Za-z0-9_.~%-]+(/[A-Za-z0-9_.~%-]+)?")
 
 NEW_ROUTE = "new"  # instead of a route id, to add one
+
+CHANGED = later("This route was changed in another window. Reload the page to see it, then try again.")
 
 Point = tuple[float, float]
 
@@ -64,6 +84,7 @@ Point = tuple[float, float]
 class WhichRoute(BaseModel):
     camera: str = Field(max_length=500)
     route: str = Field(default=FIRST_ROUTE, max_length=20)
+    version: str | None = Field(default=None, max_length=40)  # of the route that was on the screen
 
 
 class RouteInput(WhichRoute):
@@ -83,6 +104,7 @@ class CameraInput(BaseModel):
     camera: str = Field(max_length=500)
     name: str | None = Field(default=None, max_length=200)
     off: bool | None = None
+    use: bool = False  # choose it: pictures may be saved from now on
 
 
 class PictureInput(WhichRoute):
@@ -119,13 +141,29 @@ def route_problem(points: list[Point]) -> str | None:
     return None
 
 
-def _status(route: WalkingRoute, watch: RouteWatch | None) -> dict | None:
+@contextmanager
+def editing(store: Store, account_id: str) -> Iterator[None]:
+    """One change at a time for each account, so that two can't both see the last free place, or save
+    over each other."""
+    try:
+        with held(store, account_id, EDIT, seconds=60, wait=6):
+            yield
+    except Busy:
+        raise HTTPException(409, t("Something else was being saved at the same time. Please try again.")) from None
+
+
+def _status(route: WalkingRoute, watch: RouteWatch | None, pictures: list[int]) -> dict | None:
     """What the page shows about a route. None until a picture has been compared with it."""
-    if watch is None or watch.route_version != route.version:
-        return None
+    current = watch if watch and watch.route_version == route.version else None
+    now_ms = int(time.time() * 1000)
+    since = max(current.last_ms if current else 0, route.updated_at * 1000)
+    behind = any(since < ms < now_ms - BEHIND_MS for ms in pictures)
+    if current is None:
+        return {"behind": True, "checked_ms": None, "problem": None, "obstructions": [], "watching": 0} if behind else None
     problem = watch.problem if watch.problem != "moved" or watch.problem_count >= MOVED_AFTER else None
     flagged = [t for t in watch.things if t.flagged_ms]
     return {
+        "behind": behind,
         "checked_ms": watch.checked_ms or None,
         "problem": problem,
         "obstructions": [
@@ -144,14 +182,15 @@ def _status(route: WalkingRoute, watch: RouteWatch | None) -> dict | None:
     }
 
 
-def _route(route: WalkingRoute, watch: RouteWatch | None) -> dict:
+def _route(route: WalkingRoute, watch: RouteWatch | None, pictures: Sequence[int] = ()) -> dict:
     return {
         "id": route.route_id,
+        "version": route.version,
         "name": shown(route.name or DEFAULT_ROUTE),
         "taken_ms": route.taken_ms,
         "points": route.points,
         "also_clear": route.also_clear,
-        "status": _status(route, watch),
+        "status": _status(route, watch, pictures),
     }
 
 
@@ -175,7 +214,7 @@ def require_json(request: Request) -> None:
         raise HTTPException(415, t("Send JSON."))
 
 
-def create_router(store: Store, images: ImageStore | None) -> APIRouter:
+def create_router(store: Store, images: ImageStore | None, ring: RingClient, limiter: Limiter) -> APIRouter:
     router = APIRouter()
 
     def require_images() -> ImageStore:
@@ -191,14 +230,13 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         wanted = _check_camera(which.camera), which.route
         for route in store.list_routes(account_id):
             if (route.camera, route.route_id) == wanted:
+                if which.version and which.version != route.version:
+                    raise HTTPException(409, t(CHANGED))
                 return route
         raise HTTPException(404, t("This route isn't there any more. Reload the page to see your routes."))
 
     def still_linked(account_id: str, images: ImageStore) -> None:
-        if store.get_linked(account_id) is None:
-            # The resident removed ClearPath while this was saving. Keep nothing.
-            store.delete_account(account_id)
-            images.delete_account(account_id)
+        if forget_if_gone(store, images, account_id):
             raise HTTPException(401, t("Please sign in again."))
 
     def drop_references(images: ImageStore, account_id: str, camera: str, pictures: set[int]) -> None:
@@ -220,11 +258,9 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         old = store.put_route(route)
         # ClearPath starts watching afresh, so what it had found ends here.
         now_ms = int(time.time() * 1000)
-        for finding in store.list_findings(route.account_id):
-            same_route = (finding.camera, finding.route_id) == (route.camera, route.route_id)
-            if same_route and not finding.ended_ms:
-                how = "dismissed" if finding.seen_ms == dismissed_ms else "restarted"
-                store.end_finding(route.account_id, finding.id, now_ms, how)
+        shown_there = {f.id for f in store.list_findings(route.account_id) if f.seen_ms == dismissed_ms}
+        end_findings(store, route, now_ms, "dismissed", only=shown_there)
+        end_findings(store, route, now_ms, "restarted")
         still_linked(route.account_id, images)
         if old:
             drop_references(images, route.account_id, route.camera, {old.taken_ms, *old.also_clear})
@@ -256,7 +292,7 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
             pictures.setdefault(camera, []).append(taken_ms)
         places, limits = Places(store, account_id, pictures), limits_for(session.account)
         full = len(places.routes) >= limits.routes
-        off = {camera for camera, choice in places.choices.items() if choice.off}
+        off = {c for c in places.cameras if any(choice.off for choice in choices_about(c, places.choices))}
         return {
             "account": session.account.account_identifier,
             "cameras": [
@@ -265,48 +301,106 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
                     "name": places.camera(camera),
                     "named": places.is_named(camera),
                     "off": camera in off,
-                    "pictures": sorted(pictures.get(camera, []), reverse=True),
+                    # Whether pictures are being saved. If not, the resident can choose it.
+                    "chosen": is_chosen(camera, places.choices, bool(places.on(camera)), time.time()),
+                    "pictures": sorted(pictures.get(camera, []), reverse=True)[:MAX_PICTURES],
                     "routes": [
                         {
-                            **_route(r, store.get_watch(account_id, camera, r.route_id)),
+                            **_route(r, store.get_watch(account_id, camera, r.route_id), pictures.get(camera, [])),
                             "where": places.where(camera, r.route_id),  # "" when there is only one route
                         }
                         for r in places.on(camera)
                     ],
                     "can_add_route": not full and len(places.on(camera)) < limits.routes_per_camera,
                 }
-                for camera in places.cameras
+                for camera in listed(places)
             ],
         }
+
+    def listed(places: Places) -> list[str]:
+        """A device with several lenses can be chosen before it's known which ones it has. Once
+        pictures or movement show them, the lenses are listed instead of the device."""
+        parts = {device_of(c) for c in places.cameras if "/" in c}
+        return [c for c in places.cameras if c not in parts or places.on(c)]
+
+    def ring_cameras(account_id: str) -> dict[str, str]:
+        """Camera ids and their names in the Ring app."""
+        try:
+            devices = ring.list_devices(get_valid_auth(store, ring, account_id))
+        except RelinkRequired:
+            raise HTTPException(409, t("Ring no longer lets ClearPath in. Please connect ClearPath again in the Ring app.")) from None
+        except (RingError, httpx.HTTPError, TimeoutError) as exc:
+            log.warning("no list of cameras from Ring", extra={"account_id": account_id, "reason": str(exc)})
+            raise HTTPException(502, t("Ring didn't answer. Please try again in a few minutes.")) from None
+        return {camera_id(str(d["id"])): clean_name(str(d["name"] or "")) or "" for d in devices if d["has_camera"]}
+
+    @router.get("/api/cameras/ring")
+    def cameras_at_ring(session: SignedIn, response: Response) -> dict:
+        """Those that ClearPath doesn't list yet. No picture is taken or fetched."""
+        response.headers.update(PRIVATE)
+        account_id = session.account.account_id
+        known = {device_of(c) for c in Places(store, account_id).cameras}
+        found = ring_cameras(account_id)
+        return {"cameras": [{"id": c, "name": name or t("Camera")} for c, name in found.items() if c not in known]}
 
     @router.post("/api/camera", dependencies=[Depends(require_json)])
     def change_camera(session: SignedIn, images: Images, body: CameraInput) -> dict:
         account_id, camera = session.account.account_id, _check_camera(body.camera)
-        places = all_places(images, account_id)
-        if camera not in places.cameras:
-            raise HTTPException(404, t("Camera not found."))
-        choice = places.choices.get(camera) or Camera(account_id, camera, places.stored_camera(camera))
-        if body.name is not None:
-            name = _check_name(body.name)
-            if any(places.camera(c) == name for c in places.cameras if c != camera):
-                raise HTTPException(409, t("Another camera already has this name."))
-            choice = replace(choice, name=name)
-        if body.off is not None:
-            choice = replace(choice, off=body.off)
-        store.put_camera(choice)  # first, so the worker saves nothing new while the rest is deleted
-        if body.off:
-            now_ms = int(time.time() * 1000)
-            for route in places.on(camera):
-                forget_route(store, route, now_ms)
-            # If it's turned on again later, sharing it is a new decision.
-            for member in store.list_members(account_id):
-                if camera in member.cameras:
-                    others = [c for c in member.cameras if c != camera]
-                    store.update_member(account_id, member.member_id, cameras=others)
-            images.delete_camera(account_id, camera)
+        suggested = ""  # what it's called in the Ring app
+        if body.use:
+            places = all_places(images, account_id)
+            known, choice = camera in places.cameras, places.choices.get(camera)
+            if not known or not choice or not choice.name:
+                try:
+                    at_ring = ring_cameras(account_id)
+                    suggested, known = at_ring.get(camera, ""), known or camera in at_ring
+                except HTTPException:
+                    if not known:
+                        raise
+            if not known:
+                raise HTTPException(404, t("Camera not found."))
+        with editing(store, account_id):
+            places = all_places(images, account_id)
+            if camera not in places.cameras and not body.use:
+                raise HTTPException(404, t("Camera not found."))
+            taken = {places.camera(c) for c in places.cameras if c != camera}
+            choice = places.choices.get(camera)
+            if choice is None or not choice.name:
+                name = suggested or (places.stored_camera(camera) if camera in places.cameras else "")
+                choice = replace(choice or Camera(account_id, camera), name="" if name in taken else name)
+            was_off = any(c.off for c in choices_about(camera, places.choices))
+            if body.name is not None:
+                name = _check_name(body.name)
+                if name in taken:
+                    raise HTTPException(409, t("Another camera already has this name."))
+                choice = replace(choice, name=name)
+            if body.use or body.off is False:
+                choice = replace(choice, off=False, allowed_until=int(time.time()) + PREVIEW_SECONDS)
+            elif body.off:
+                choice = replace(choice, off=True, allowed_until=0)
+            if choice.off != was_off:
+                choice = replace(choice, revision=choice.revision + 1)
+            store.put_camera(choice)  # first, so the worker saves nothing new while the rest is deleted
+            device = places.choices.get(device_of(camera))
+            if not choice.off and device and device.off and device.camera != camera:
+                store.put_camera(replace(device, off=False, revision=device.revision + 1))
+            if body.off:
+                turn_off(images, places, account_id, camera)
         still_linked(account_id, images)
-        log.info("camera changed", extra={"account_id": account_id, "camera": camera, "off": choice.off})
+        log.info("camera changed", extra={"account_id": account_id, "camera": camera, "off": choice.off, "use": body.use})
         return {"id": camera, "name": shown(choice.name), "off": choice.off}
+
+    def turn_off(images: ImageStore, places: Places, account_id: str, camera: str) -> None:
+        """Everything about it goes: routes, pictures, and who it was shared with."""
+        now_ms = int(time.time() * 1000)
+        for route in places.on(camera):
+            forget_route(store, route, now_ms)
+        # If it's turned on again later, sharing it is a new decision.
+        for member in store.list_members(account_id):
+            if camera in member.cameras:
+                others = [c for c in member.cameras if c != camera]
+                store.update_member(account_id, member.member_id, cameras=others)
+        images.delete_camera(account_id, camera)
 
     def jpeg(content: bytes | None) -> Response:
         if content is None:
@@ -329,6 +423,14 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
         at it and saves it as any other route. `points` is null when ClearPath can't tell."""
         response.headers.update(PRIVATE)
         account_id = session.account.account_id
+        limiter.check(NEW_VIEW, account_id)
+        try:
+            with held(store, account_id, NEW_VIEW_LOCK, seconds=30):
+                return look_for_route(images, account_id, camera, route, taken_ms)
+        except Busy:
+            raise HTTPException(429, t("ClearPath is still looking. Please wait a moment."), {"Retry-After": "10"}) from None
+
+    def look_for_route(images: ImageStore, account_id: str, camera: str, route: str, taken_ms: int | None) -> dict:
         current = find_route(account_id, WhichRoute(camera=camera, route=route))
         approved = images.get_reference(account_id, camera, current.taken_ms)
         found = None
@@ -352,103 +454,111 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
 
     @router.put("/api/route", dependencies=[Depends(require_json)])
     def save_route(session: SignedIn, images: Images, body: RouteInput) -> dict:
-        account_id, camera = session.account.account_id, _check_camera(body.camera)
-        if not body.approved:
-            raise HTTPException(422, t("Please confirm that the route is clear in this picture."))
-        points = [(round(x, 4), round(y, 4)) for x, y in body.points]
-        if problem := route_problem(points):
-            raise HTTPException(422, problem)
+        with editing(store, session.account.account_id):
+            account_id, camera = session.account.account_id, _check_camera(body.camera)
+            if not body.approved:
+                raise HTTPException(422, t("Please confirm that the route is clear in this picture."))
+            points = [(round(x, 4), round(y, 4)) for x, y in body.points]
+            if problem := route_problem(points):
+                raise HTTPException(422, problem)
 
-        name = _check_name(body.name) if body.name is not None else None
-        places, now = all_places(images, account_id), int(time.time())
-        choice = places.choices.get(camera)
-        if choice and choice.off:
-            raise HTTPException(409, t("This camera is turned off in ClearPath. Turn it on first."))
-        others = places.on(camera)
-        current = next((r for r in others if r.route_id == body.route), None)
-        if current is None:
-            limits = limits_for(session.account)
-            if body.route not in (NEW_ROUTE, FIRST_ROUTE):
-                raise HTTPException(404, t("This route isn't there any more. Reload the page to see your routes."))
-            if len(others) >= limits.routes_per_camera or len(places.routes) >= limits.routes:
-                raise HTTPException(409, t("You've reached the number of routes ClearPath can watch. Remove one first."))
-            route_id = secrets.token_hex(4) if body.route == NEW_ROUTE else FIRST_ROUTE
-            current = WalkingRoute(
-                account_id, camera, body.taken_ms, points, now, [], route_id, places.new_route(camera), int(time.time() * 1000)
+            name = _check_name(body.name) if body.name is not None else None
+            places, now = all_places(images, account_id), int(time.time())
+            choice = places.choices.get(camera)
+            if choice and choice.off:
+                raise HTTPException(409, t("This camera is turned off in ClearPath. Turn it on first."))
+            others = places.on(camera)
+            current = next((r for r in others if r.route_id == body.route), None)
+            if body.version and (current is None or body.version != current.version):
+                raise HTTPException(409, t(CHANGED))
+            if current is None:
+                limits = limits_for(session.account)
+                if body.route not in (NEW_ROUTE, FIRST_ROUTE):
+                    raise HTTPException(404, t("This route isn't there any more. Reload the page to see your routes."))
+                if len(others) >= limits.routes_per_camera or len(places.routes) >= limits.routes:
+                    raise HTTPException(409, t("You've reached the number of routes ClearPath can watch. Remove one first."))
+                route_id = secrets.token_hex(4) if body.route == NEW_ROUTE else FIRST_ROUTE
+                current = WalkingRoute(
+                    account_id, camera, body.taken_ms, points, now, [], route_id, places.new_route(camera), int(time.time() * 1000)
+                )
+            others = [r for r in others if r.route_id != current.route_id]
+            if name and any(shown(r.name or DEFAULT_ROUTE) == name for r in others):
+                raise HTTPException(409, t("Another route on this camera already has this name."))
+
+            keep_reference(images, account_id, camera, body.taken_ms)
+            # The other approved pictures show the same view, so they stay while only the drawing changes.
+            also_clear = current.also_clear if current.taken_ms == body.taken_ms else []
+            route = replace(
+                current,
+                taken_ms=body.taken_ms,
+                points=points,
+                updated_at=now,
+                also_clear=also_clear,
+                name=name or current.name,
+                first_saved_at=current.first_saved_at or current.updated_at,
             )
-        others = [r for r in others if r.route_id != current.route_id]
-        if name and any(shown(r.name or DEFAULT_ROUTE) == name for r in others):
-            raise HTTPException(409, t("Another route on this camera already has this name."))
-
-        keep_reference(images, account_id, camera, body.taken_ms)
-        # The other approved pictures show the same view, so they stay while only the drawing changes.
-        also_clear = current.also_clear if current.taken_ms == body.taken_ms else []
-        route = replace(
-            current,
-            taken_ms=body.taken_ms,
-            points=points,
-            updated_at=now,
-            also_clear=also_clear,
-            name=name or current.name,
-            first_saved_at=current.first_saved_at or current.updated_at,
-        )
-        put_route(images, route)
-        for used in {camera, *(r.camera for r in places.routes)}:
-            # From here on "Camera 1" stays the same camera, whichever others are added.
-            if used not in places.choices:
-                store.put_camera(Camera(account_id, used, places.stored_camera(used)))
-        log.info("walking route saved", extra={"account_id": account_id, "camera": camera, "corners": len(points)})
-        return _route(route, None)
+            put_route(images, route)
+            for used in {camera, *(r.camera for r in places.routes)}:
+                # From here on "Camera 1" stays the same camera, whichever others are added.
+                kept = places.choices.get(used) or Camera(account_id, used)
+                if not kept.name:
+                    store.put_camera(replace(kept, name=places.stored_camera(used)))
+            log.info("walking route saved", extra={"account_id": account_id, "camera": camera, "corners": len(points)})
+            return _route(route, None)
 
     @router.post("/api/route/name", dependencies=[Depends(require_json)])
     def name_route(session: SignedIn, images: Images, body: RouteNameInput) -> dict:
-        account_id = session.account.account_id
-        route, name = find_route(account_id, body), _check_name(body.name)
-        others = [r for r in store.list_routes(account_id) if r.camera == route.camera and r.key != route.key]
-        if any(shown(r.name or DEFAULT_ROUTE) == name for r in others):
-            raise HTTPException(409, t("Another route on this camera already has this name."))
-        route = replace(route, name=name)
-        store.put_route(route)
-        still_linked(account_id, images)
-        return _route(route, store.get_watch(account_id, route.camera, route.route_id))
+        with editing(store, session.account.account_id):
+            account_id = session.account.account_id
+            route, name = find_route(account_id, body), _check_name(body.name)
+            others = [r for r in store.list_routes(account_id) if r.camera == route.camera and r.key != route.key]
+            if any(shown(r.name or DEFAULT_ROUTE) == name for r in others):
+                raise HTTPException(409, t("Another route on this camera already has this name."))
+            route = replace(route, name=name)
+            store.put_route(route)
+            still_linked(account_id, images)
+            return _route(route, store.get_watch(account_id, route.camera, route.route_id))
 
     @router.post("/api/route/remove", dependencies=[Depends(require_json)])
     def remove_route(session: SignedIn, images: Images, body: WhichRoute) -> dict:
-        account_id = session.account.account_id
-        route = find_route(account_id, body)
-        forget_route(store, route, int(time.time() * 1000))
-        drop_references(images, account_id, route.camera, {route.taken_ms, *route.also_clear})
-        log.info("walking route removed", extra={"account_id": account_id, "camera": route.camera})
-        return {"status": "removed"}
+        with editing(store, session.account.account_id):
+            account_id = session.account.account_id
+            route = find_route(account_id, body)
+            forget_route(store, route, int(time.time() * 1000))
+            drop_references(images, account_id, route.camera, {route.taken_ms, *route.also_clear})
+            log.info("walking route removed", extra={"account_id": account_id, "camera": route.camera})
+            return {"status": "removed"}
 
     @router.post("/api/clear", dependencies=[Depends(require_json)])
     def add_clear(session: SignedIn, images: Images, body: ClearInput) -> dict:
         """The floor can look very different when a door opens or a lamp is on. The resident
         shows ClearPath that it's still clear, and what it had found is forgotten."""
-        account_id, camera = session.account.account_id, _check_camera(body.camera)
-        if not body.approved:
-            raise HTTPException(422, t("Please confirm that nothing is in the way in this picture."))
-        route = find_route(account_id, body)
-        keep_reference(images, account_id, camera, body.taken_ms)
-        others = [ms for ms in route.also_clear if ms != body.taken_ms]
-        if body.taken_ms != route.taken_ms:
-            others = [*others, body.taken_ms][-MAX_ALSO_CLEAR:]
-        route = replace(route, also_clear=others, updated_at=int(time.time()), first_saved_at=route.first_saved_at or route.updated_at)
-        put_route(images, route, dismissed_ms=body.taken_ms)
-        log.info("another clear picture approved", extra={"account_id": account_id, "camera": camera})
-        return _route(route, None)
+        with editing(store, session.account.account_id):
+            account_id, camera = session.account.account_id, _check_camera(body.camera)
+            if not body.approved:
+                raise HTTPException(422, t("Please confirm that nothing is in the way in this picture."))
+            route = find_route(account_id, body)
+            keep_reference(images, account_id, camera, body.taken_ms)
+            others = [ms for ms in route.also_clear if ms != body.taken_ms]
+            if body.taken_ms != route.taken_ms:
+                others = [*others, body.taken_ms][-MAX_ALSO_CLEAR:]
+            route = replace(route, also_clear=others, updated_at=int(time.time()), first_saved_at=route.first_saved_at or route.updated_at)
+            put_route(images, route, dismissed_ms=body.taken_ms)
+            log.info("another clear picture approved", extra={"account_id": account_id, "camera": camera})
+            return _route(route, None)
 
     @router.post("/api/clear/remove", dependencies=[Depends(require_json)])
     def not_clear(session: SignedIn, images: Images, body: PictureInput) -> dict:
         """Undo also_clear, for a picture approved by mistake."""
-        account_id, camera = session.account.account_id, _check_camera(body.camera)
-        route = find_route(account_id, body)
-        if body.taken_ms not in route.also_clear:
-            raise HTTPException(404, t("This picture was already removed."))
-        others = [ms for ms in route.also_clear if ms != body.taken_ms]
-        route = replace(route, also_clear=others, updated_at=int(time.time()), first_saved_at=route.first_saved_at or route.updated_at)
-        put_route(images, route)
-        log.info("clear picture removed", extra={"account_id": account_id, "camera": camera})
-        return _route(route, None)
+        with editing(store, session.account.account_id):
+            account_id, camera = session.account.account_id, _check_camera(body.camera)
+            route = find_route(account_id, body)
+            if body.taken_ms not in route.also_clear:
+                raise HTTPException(404, t("This picture was already removed."))
+            others = [ms for ms in route.also_clear if ms != body.taken_ms]
+            route = replace(route, also_clear=others, updated_at=int(time.time()), first_saved_at=route.first_saved_at or route.updated_at)
+            put_route(images, route)
+            log.info("clear picture removed", extra={"account_id": account_id, "camera": camera})
+            return _route(route, None)
 
     return router

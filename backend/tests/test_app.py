@@ -5,6 +5,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from helpers import press
+
 from clearpath.app import Deps, create_app
 from clearpath.config import RingCredentials
 from clearpath.crypto import compute_nonce, compute_webhook_signature
@@ -89,7 +91,7 @@ def test_full_link_flow(env):
     assert page.status_code == 200 and "Connect ClearPath" in page.text
     assert store.get_linked(ACCOUNT) is None  # nothing happens until the resident confirms
 
-    res = client.post("/ring/link", data={"nonce": nonce, "time": t})
+    res = press(client, "/ring/link", {"nonce": nonce, "time": t})
     assert res.status_code == 200, res.text
     assert store.get_linked(ACCOUNT).access_token == "at-1"
     assert store.list_pending() == []
@@ -103,11 +105,11 @@ def test_link_with_wrong_nonce_or_stale_time(env):
     client, store, *_ = env
     client.post("/oauth/token", data={"code": "abc"})
     t = now_ms()
-    assert client.post("/ring/link", data={"nonce": "nope", "time": t}).status_code == 404
+    assert press(client, "/ring/link", {"nonce": "nope", "time": t}).status_code == 404
     old = str(int(time.time() * 1000) - 11 * 60 * 1000)
     nonce = compute_nonce(old, ACCOUNT, CREDS.hmac_signing_key)
     assert client.get("/ring/link", params={"nonce": nonce, "time": old}).status_code == 400
-    assert client.post("/ring/link", data={"nonce": nonce, "time": old}).status_code == 400
+    assert press(client, "/ring/link", {"nonce": nonce, "time": old}).status_code == 400
     assert store.get_linked(ACCOUNT) is None
 
 
@@ -117,7 +119,7 @@ def test_link_keeps_pending_when_ring_fails(env):
     client.post("/oauth/token", data={"code": "abc"})
     t = now_ms()
     nonce = compute_nonce(t, ACCOUNT, CREDS.hmac_signing_key)
-    assert client.post("/ring/link", data={"nonce": nonce, "time": t}).status_code == 502
+    assert press(client, "/ring/link", {"nonce": nonce, "time": t}).status_code == 502
     assert store.get_linked(ACCOUNT) is None
     assert len(store.list_pending()) == 1  # resident can retry
 
@@ -129,7 +131,7 @@ def _signed(body: dict) -> tuple[bytes, dict]:
 
 def test_webhook_verifies_dedupes_and_enqueues(env):
     client, _, queue, _ = env
-    event = {"meta": {"request_id": "req-1", "account_id": ACCOUNT}, "data": {"type": "motion_detected"}}
+    event = {"meta": {"request_id": "req-1", "account_id": ACCOUNT}, "data": {"type": "motion_detected", "attributes": {"source": "cam"}}}
     raw, headers = _signed(event)
     assert client.post("/webhooks/ring", content=raw, headers=headers).json() == {"status": "accepted"}
     assert client.post("/webhooks/ring", content=raw, headers=headers).json() == {"status": "duplicate"}
@@ -156,7 +158,7 @@ def test_webhook_enqueue_failure_allows_retry(env):
     queue.send = boom
     raw, headers = _signed({"meta": {"request_id": "req-2"}, "data": {"type": "device_online"}})
     assert client.post("/webhooks/ring", content=raw, headers=headers).status_code == 503
-    assert store.mark_webhook_seen("req-2")  # marker was cleared, so Ring's retry gets through
+    assert not store.was_webhook_seen("req-2")  # so Ring's retry gets through
 
 
 def test_integration_removed_deletes_data():

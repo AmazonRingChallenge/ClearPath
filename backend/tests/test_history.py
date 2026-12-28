@@ -5,6 +5,7 @@ import time
 import boto3
 import pytest
 from moto import mock_aws
+from helpers import remove
 from test_obstructions import ACCOUNT, BOX, CAMERA, FAR_BOX, MINUTE, START, picture
 from test_obstructions import Home as Watched
 from test_walking_routes import Home as Linked
@@ -97,7 +98,7 @@ def test_store(kind, monkeypatch):
         store.put_finding(finding(seen_ms=now + 5))  # never reopened
         assert (store.get_finding("jane", "2-b").ended, store.get_finding("jane", "2-b").ended_ms) == ("cleared", now + 1)
 
-        store.delete_account("jane")
+        remove(store, "jane")
         assert store.list_findings("jane") == [] and len(store.list_findings("bob")) == 1
 
 
@@ -138,7 +139,9 @@ def test_history_belongs_to_the_signed_in_account():
     add_finding(home, int(time.time() * 1000))
     [entry] = jane.get("/api/history").json()["findings"]
     assert entry["id"] == "1-a" and entry["ended_ms"] is None
-    assert bob.get("/api/history").json() == {"since_ms": None, "findings": []}
+    bobs = bob.get("/api/history").json()
+    assert bobs["since_ms"] is None and bobs["findings"] == []
+    assert bobs["home"] != jane.get("/api/history").json()["home"]
     assert home.browser().get("/api/history").status_code == 401
 
 

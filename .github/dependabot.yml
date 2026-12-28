@@ -1,0 +1,19 @@
+# Suggests updates as pull requests, a week after they come out, all of a kind together.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directories: ["/backend", "/infra"]
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      python: { patterns: ["*"] }
+  - package-ecosystem: npm
+    directory: /infra
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      actions: { patterns: ["*"] }

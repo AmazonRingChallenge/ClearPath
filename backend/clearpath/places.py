@@ -80,9 +80,15 @@ class Places:
         return ", ".join(parts)
 
 
+def end_findings(store: Store, route: WalkingRoute, now_ms: int, how: str, only: set[str] | None = None) -> None:
+    """End what is still open on a route. `only` limits it to some findings."""
+    for finding in store.list_findings(route.account_id):
+        same_route = (finding.camera, finding.route_id) == (route.camera, route.route_id)
+        if same_route and not finding.ended_ms and (only is None or finding.id in only):
+            store.end_finding(route.account_id, finding.id, now_ms, how)
+
+
 def forget_route(store: Store, route: WalkingRoute, now_ms: int) -> None:
     """Remove a route and what was being watched on it. What was flagged stays in the history."""
     store.remove_route(route.account_id, route.camera, route.route_id)
-    for finding in store.list_findings(route.account_id):
-        if (finding.camera, finding.route_id) == (route.camera, route.route_id) and not finding.ended_ms:
-            store.end_finding(route.account_id, finding.id, now_ms, "removed")
+    end_findings(store, route, now_ms, "removed")

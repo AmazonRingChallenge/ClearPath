@@ -94,6 +94,22 @@ SETTINGS = [
 ]
 
 
+MONTHS = (
+    later("January"),
+    later("February"),
+    later("March"),
+    later("April"),
+    later("May"),
+    later("June"),
+    later("July"),
+    later("August"),
+    later("September"),
+    later("October"),
+    later("November"),
+    later("December"),
+)
+
+
 # ── The way back ───────────────────────────────────────────────────────────
 
 # Where Back goes, at the top of each page: always one page up, so it's the same however someone got there.
@@ -105,6 +121,9 @@ PARENTS = {
     "/setup": "/",
     "/code": "/",
     "/device-code": "/notifications",
+    "/privacy": "/",
+    "/terms": "/",
+    "/support": "/",
     "/week": "/notifications",
     "/shared/notifications": "/shared",
     "/shared/device-code": "/shared",
@@ -157,11 +176,11 @@ class View:
 def read_view(cookie: str) -> View:
     """Anything unknown, such as a choice from an older version, falls back to the usual look."""
     parts = [*cookie.split("."), "", "", ""]
-    chosen = [part if part in known else known[0] for part, known in zip(parts, (THEMES, TEXT_SIZES, LAYOUTS))]
+    chosen = [part if part in known else known[0] for part, known in zip(parts, (THEMES, TEXT_SIZES, LAYOUTS), strict=False)]
     return View(*chosen)
 
 
-_view: ContextVar[View] = ContextVar("view", default=View())
+_view: ContextVar[View] = ContextVar("view", default=View())  # noqa: B039 (it is frozen)
 
 
 def current_view() -> View:
@@ -196,7 +215,7 @@ SETUP_PAGES = {"/routes": 1, "/alerts": 3, "/notifications": 3}
 
 def _setup_bar(step: int) -> str:
     names = [" class=done" if i < step else " class=now aria-current=step" if i == step else "" for i in (1, 2, 3)]
-    items = "".join(f"<li{state}>{t(name)}</li>" for state, name in zip(names, SETUP_STEPS))
+    items = "".join(f"<li{state}>{t(name)}</li>" for state, name in zip(names, SETUP_STEPS, strict=False))
     return f"""<div class="setup" id="setup">
 <div class="setup-top"><p id="setup-step">{t("Step {step} of 3", step=step)}</p><a href="/">{t("Finish later")}</a></div>
 <ol>{items}</ol></div>"""
@@ -263,6 +282,7 @@ def render(
     `wide` is for pages whose content uses <div class="columns"> on a computer."""
     view = current_view()
     before = after = way_back = ""
+    resident = " data-resident" if nav else ""  # for tidy.js
     back = "" if status == 401 else _back(view, active, bool(nav))  # signed out: there is nothing to go back to
     if nav and view.in_setup and (step := SETUP_PAGES.get(view.path)):
         nav = ()  # nothing to wander off to; "Finish later" is the way out
@@ -273,7 +293,7 @@ def render(
         nav = ()
         way_back = "" if active == "home" else f'<a class="button secondary" href="/">{icon("home")}{t("Home")}</a>'
     classes = " ".join(name for name, on in (("has-tabs", nav), ("wide", wide)) if on)
-    script_tags = "".join(f'<script type="module" src="/static/{name}?v={_VERSION}"></script>' for name in ("effects.js", "language.js", *scripts))
+    script_tags = "".join(f'<script type="module" src="/static/{name}?v={_VERSION}"></script>' for name in ("effects.js", "language.js", "tidy.js", *scripts))
     if (language := current_language()) != DEFAULT:  # so app.js doesn't have to wait long for it
         script_tags += f'<link rel="preload" href="/static/words-{language}.json" as="fetch" crossorigin>'
     page = f"""<!DOCTYPE html>
@@ -289,7 +309,7 @@ def render(
 <link rel="stylesheet" href="/static/app.css?v={_VERSION}">
 {script_tags}
 </head>
-<body{f' class="{classes}"' if classes else ""}>
+<body{f' class="{classes}"' if classes else ""}{resident}>
 <a class="skip" href="#main">{t("Skip to the page")}</a>
 <header class="top">
 <a href="/" class="brand"><img src="/static/logo.svg" alt="ClearPath" width="164" height="44"></a>
@@ -303,7 +323,8 @@ def render(
 {after}
 </main>
 <footer>{t(NOT_MEDICAL)}
-<br><a href="/display">{t("Text size and display")}</a>{_languages()}</footer>
+<br><a href="/display">{t("Text size and display")}</a>
+<br><a href="/privacy">{t("Privacy")}</a> · <a href="/terms">{t("Terms")}</a> · <a href="/support">{t("Help")}</a>{_languages()}</footer>
 </body>
 </html>"""
     return HTMLResponse(page, status_code=status, headers=PAGE_HEADERS)

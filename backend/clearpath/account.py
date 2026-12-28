@@ -21,9 +21,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .deletion import delete_on_request
 from .events import EventQueue
-from .i18n import later, t
+from .i18n import t
 from .images import ImageStore
-from .pages import NAV, icon, load, render, signed_out
+from .pages import MONTHS, NAV, icon, load, render, signed_out
 from .ring_client import RingClient
 from .sessions import clear_cookie, current_session
 from .store import Store
@@ -32,20 +32,6 @@ log = logging.getLogger(__name__)
 
 # Where Ring says to send people who want to remove an app.
 RING_APPS_URL = "https://account.ring.com/account/integrations"
-MONTHS = (
-    later("January"),
-    later("February"),
-    later("March"),
-    later("April"),
-    later("May"),
-    later("June"),
-    later("July"),
-    later("August"),
-    later("September"),
-    later("October"),
-    later("November"),
-    later("December"),
-)
 _REFERENCE = re.compile(r"CP-[0-9A-F]{12}")
 
 
