@@ -27,7 +27,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import account, device_codes, display, family_pages, forms, home, learning_pages, legal, notification_pages, setup
-from . import limits, metrics, walking_routes
+from . import limits, metrics, sample, walking_routes
 from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
@@ -39,9 +39,10 @@ from .images import ImageStore
 from .i18n import later, t
 from .legal import Legal
 from .limits import BodyLimit, Limiter, TooMany
-from .pages import NAV, ViewMiddleware, icon, render, static_files
+from .pages import NAV, ViewMiddleware, icon, load, render, static_files
 from .push import PushSender
 from .ring_client import RingAuth, RingClient, RingError
+from .sample import SampleImages
 from .sessions import current_session, sign_in
 from .store import Store, TokenRecord
 
@@ -92,13 +93,15 @@ def create_app(deps: Deps) -> FastAPI:
     limiter = Limiter(deps.store, signing_key)
     app.add_middleware(BodyLimit, usual=MAX_BODY_BYTES, special={"/webhooks/ring": MAX_WEBHOOK_BYTES})
     app.add_middleware(ViewMiddleware)
+    images = SampleImages(deps.images, deps.store) if deps.images else None
     app.include_router(home.create_router(deps.store))
+    app.include_router(sample.create_router(deps.store, limiter))
     app.include_router(learning_pages.create_router(deps.store))
     app.include_router(setup.create_router(deps.store))
     app.include_router(display.create_router(deps.store))
-    app.include_router(walking_routes.create_router(deps.store, deps.images, deps.ring, limiter))
+    app.include_router(walking_routes.create_router(deps.store, images, deps.ring, limiter))
     app.include_router(create_alert_router(deps.store, deps.emails, deps.base_url, limiter))
-    app.include_router(family_pages.create_router(deps.store, deps.images, deps.emails, deps.base_url, limiter))
+    app.include_router(family_pages.create_router(deps.store, images, deps.emails, deps.base_url, limiter))
     app.include_router(notification_pages.create_router(deps.store, deps.push, deps.emails))
     app.include_router(device_codes.create_router(deps.store, limiter))
     app.include_router(account.create_router(deps.store, deps.images, deps.queue, deps.ring))
@@ -273,7 +276,8 @@ def create_app(deps: Deps) -> FastAPI:
         else:
             next_steps = f"""<section class="card"><h2>{t("What happens next")}</h2>
 <p>{t("Nothing is saved yet. Three short steps set up your walking route and alerts. After that, ClearPath checks the route each time your camera sees movement, and tells you when something seems to stay in the way.")}</p>
-<div class="actions"><a class="button" href="/setup">{t("Start setup")}</a>{home_link.format(" secondary")}</div></section>"""
+<div class="actions"><a class="button" href="/setup">{t("Start setup")}</a>{home_link.format(" secondary")}</div></section>
+{load("sample-offer.html")}"""
         body = f"""
 <header class="headline clear"><span class="badge">{icon("check")}</span>
 <div><h1>{t("ClearPath is connected")}</h1>

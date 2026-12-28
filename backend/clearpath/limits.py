@@ -48,6 +48,8 @@ JOIN = Rate("join", 60, 10 * MINUTES)
 TOKEN_EXCHANGE = Rate("token-exchange", 600, 10 * MINUTES)
 # For each account. Each one compares several pictures.
 NEW_VIEW = Rate("new-view", 30, 10 * MINUTES)
+# For each account. Each one saves about 25 items.
+SAMPLE = Rate("sample", 10, 10 * MINUTES)
 
 
 class TooMany(Exception):

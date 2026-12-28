@@ -86,13 +86,17 @@ function viewCard({ camera, route, state }) {
 }
 
 /** Before there is a route: what setting one up takes. */
+/** A made-up home, for someone who hasn't marked a route yet (sample.py). */
+const sampleHome = () =>
+  element("form", { method: "post", action: "/sample" }, element("button", { className: "secondary" }, t("Open the sample home")));
+
 function setupCard() {
   const steps = [t("Choose a picture"), t("Draw your route"), t("Turn on alerts")];
   return element(
     "section",
     { className: "card" },
     element("ol", { className: "steps" }, ...steps.map((step) => element("li", {}, step))),
-    element("div", { className: "actions" }, link(t("Start setup"), "/setup")),
+    element("div", { className: "actions" }, link(t("Start setup"), "/setup"), sampleHome()),
   );
 }
 

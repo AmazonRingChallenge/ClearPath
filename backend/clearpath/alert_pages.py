@@ -41,8 +41,9 @@ from .emails import EmailSender, clean_address, compose
 from .i18n import later, same_language_here, t
 from .limits import SIGN_IN, Limiter
 from .pages import NAV, render, signed_out, translated
+from .sample import NO_EMAILS
 from .sessions import Session, current_session, sign_in, split_token
-from .store import RESIDENT_ID, AlertSettings, Store
+from .store import RESIDENT_ID, AlertSettings, Store, is_sample
 
 log = logging.getLogger(__name__)
 
@@ -194,6 +195,8 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
         """Email a new code to `address`, or to the confirmed one."""
         if emails is None:
             raise Problem(t("Email isn't set up for ClearPath yet."), 503)
+        if is_sample(account_id):
+            raise Problem(t(NO_EMAILS), 409)
         code = f"{secrets.randbelow(10**6):06d}"
 
         def update(settings: AlertSettings) -> AlertSettings:
@@ -312,6 +315,8 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
     @router.post("/alerts/test")
     def test_email(request: Request) -> Response:
         def action(account_id: str) -> str:
+            if is_sample(account_id):
+                raise Problem(t(NO_EMAILS), 409)
             settings = change(account_id, lambda s: replace(s, mails_at=count_mail(s)))
             if emails is None or base_url is None or not settings.email:
                 raise Problem(t("Please confirm an email address first."), 409)

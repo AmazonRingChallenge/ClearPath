@@ -45,6 +45,7 @@ from .family import clean_name
 from .i18n import later, t
 from .detection import UnreadablePicture
 from .images import ImageStore, camera_id
+from . import sample
 from .limits import NEW_VIEW, Limiter, limits_for
 from .locks import EDIT, held
 from .locks import NEW_VIEW as NEW_VIEW_LOCK
@@ -54,7 +55,7 @@ from .pages import NAV, PRIVATE, load, render, signed_out
 from .places import DEFAULT_ROUTE, Places, end_findings, forget_camera, forget_route, shown
 from .ring_client import RelinkRequired, RingClient, RingError
 from .sessions import Session, current_session, renew, session_required, sign_out
-from .store import FIRST_ROUTE, Camera, RouteWatch, Store, WalkingRoute
+from .store import FIRST_ROUTE, Camera, RouteWatch, Store, WalkingRoute, is_sample
 from .things import phrase
 from .tokens import ask_ring
 
@@ -326,6 +327,8 @@ def create_router(store: Store, images: ImageStore | None, ring: RingClient, lim
 
     def ring_cameras(account_id: str) -> dict[str, dict]:
         """By camera id: the name in the Ring app, and how the camera is doing now."""
+        if is_sample(account_id):
+            return sample.cameras()
         try:
             devices = ask_ring(store, ring, account_id, ring.list_devices)
         except RelinkRequired:

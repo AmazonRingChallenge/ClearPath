@@ -50,6 +50,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -73,6 +74,30 @@ FINDING_DAYS = 30
 INVITE_RETRY_SECONDS = 10 * 60
 
 FIRST_ROUTE = "1"
+
+# A made-up home to look around in (sample.py). Its id says when it was made.
+SAMPLE_PREFIX = "sample-"
+SAMPLE_SECONDS = 24 * 60 * 60
+_SAMPLE = re.compile(r"sample-(\d{10})-[0-9a-f]{16}")
+
+
+def is_sample(account_id: str) -> bool:
+    return _SAMPLE.fullmatch(account_id) is not None
+
+
+def sample_made_at(account_id: str) -> int:
+    match = _SAMPLE.fullmatch(account_id)
+    return int(match[1]) if match else 0
+
+
+def sample_until(account_id: str) -> int | None:
+    """When a sample home ends, in epoch seconds. Nothing of it is kept longer. None for a real home."""
+    return sample_made_at(account_id) + SAMPLE_SECONDS if is_sample(account_id) else None
+
+
+def _ended(account_id: str) -> bool:
+    until = sample_until(account_id)
+    return until is not None and until <= time.time()
 
 
 def route_key(camera: str, route_id: str) -> str:
@@ -362,6 +387,7 @@ class Store(Protocol):
     def list_pending(self) -> list[TokenRecord]: ...
     def promote_pending(self, account_id: str) -> TokenRecord | None: ...
     def get_linked(self, account_id: str) -> TokenRecord | None: ...
+    def put_sample(self, record: TokenRecord) -> None: ...  # linked, but in none of the lists of linked accounts
     def list_linked(self) -> list[TokenRecord]: ...
     def linked_page(self, cursor: str | None = None) -> tuple[list[str], str | None]: ...  # account ids, where to go on
     # Ring has the pending link, and the resident agreed to this version of the policy.
@@ -523,15 +549,19 @@ class MemoryStore:
 
     def get_linked(self, account_id: str) -> TokenRecord | None:
         with self._lock:
-            return self.linked.get(account_id)
+            return None if _ended(account_id) else self.linked.get(account_id)
+
+    def put_sample(self, record: TokenRecord) -> None:
+        with self._lock:
+            self.linked[record.account_id] = record
 
     def list_linked(self) -> list[TokenRecord]:
         with self._lock:
-            return list(self.linked.values())
+            return [r for r in self.linked.values() if not is_sample(r.account_id)]
 
     def linked_page(self, cursor: str | None = None) -> tuple[list[str], str | None]:
         with self._lock:
-            ids = sorted(a for a in self.linked if cursor is None or a > cursor)
+            ids = sorted(a for a in self.linked if not is_sample(a) and (cursor is None or a > cursor))
         return ids[:PAGE], ids[PAGE - 1] if len(ids) > PAGE else None
 
     def replace_linked(self, record: TokenRecord, expected_refresh_token: str) -> bool:
@@ -877,7 +907,10 @@ class DynamoStore:
         )
 
     def _put(self, item: dict, condition=None, **more) -> dict:
-        """Every item says when it was saved (see delete_account)."""
+        """Every item says when it was saved (see delete_account), and those of a sample home when they go."""
+        until = sample_until(item["PK"].removeprefix("ACCOUNT#"))
+        if until is not None:
+            item = {**item, "ttl": min(item.get("ttl", until), until)}
         if condition is not None:
             more["ConditionExpression"] = condition
         return self.table.put_item(Item={**item, "saved_at": int(time.time())}, **more)
@@ -908,11 +941,14 @@ class DynamoStore:
 
     def _changed(self, account_id: str) -> None:
         """Pages that are open look again (home.py)."""
+        names, values, more = {"#n": "revision"}, {":one": 1, ":now": int(time.time())}, ""
+        if (until := sample_until(account_id)) is not None:
+            names["#ttl"], values[":ttl"], more = "ttl", until, ", #ttl = :ttl"
         self.table.update_item(
             Key={"PK": _pk(account_id), "SK": "CHANGES"},
-            UpdateExpression="ADD #n :one SET saved_at = :now",
-            ExpressionAttributeNames={"#n": "revision"},
-            ExpressionAttributeValues={":one": 1, ":now": int(time.time())},
+            UpdateExpression=f"ADD #n :one SET saved_at = :now{more}",
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=values,
         )
 
     def get_revision(self, account_id: str) -> int:
@@ -995,7 +1031,10 @@ class DynamoStore:
 
     def get_linked(self, account_id: str) -> TokenRecord | None:
         item = self.table.get_item(Key={"PK": _pk(account_id), "SK": "TOKEN"}, ConsistentRead=True).get("Item")
-        return self._to_record(item) if item else None
+        return self._to_record(item) if item and not _ended(account_id) else None
+
+    def put_sample(self, record: TokenRecord) -> None:
+        self._put({"PK": _pk(record.account_id), "SK": "TOKEN", "status": "sample", **asdict(record)})
 
     def list_linked(self) -> list[TokenRecord]:
         return [self._to_record(i) for i in self._query_status("linked")]
@@ -1213,7 +1252,7 @@ class DynamoStore:
                 ExpressionAttributeValues={
                     ":ms": ended_ms,
                     ":how": ended,
-                    ":ttl": ended_ms // 1000 + FINDING_DAYS * 24 * 60 * 60,
+                    ":ttl": sample_until(account_id) or ended_ms // 1000 + FINDING_DAYS * 24 * 60 * 60,
                 },
                 ConditionExpression=still_open,
             )
@@ -1381,7 +1420,7 @@ class DynamoStore:
             "PK": _pk(account_id),
             "SK": f"FSESSION#{session_hash}",
             "member_id": member_id,
-            "ttl": now + seconds,
+            "ttl": sample_until(account_id) or now + seconds,
             "saved_at": now,
         }
         if not self._transact({"Update": update}, {"Put": {"Item": session}}):

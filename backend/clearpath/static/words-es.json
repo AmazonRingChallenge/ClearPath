@@ -1088,6 +1088,18 @@
   "Camera": "Cámara",
   "Another camera already has this name.": "Otra cámara ya tiene este nombre.",
   "You've reached the number of routes ClearPath can watch. Remove one first.": "Llegó al máximo de rutas que ClearPath puede vigilar. Quite una primero.",
-  "Your routes are still here, and ClearPath keeps checking them.": "Sus rutas siguen aquí, y ClearPath las sigue revisando."
+  "Your routes are still here, and ClearPath keeps checking them.": "Sus rutas siguen aquí, y ClearPath las sigue revisando.",
+  "This is a sample home, so ClearPath sends no emails from it.": "Esta es una casa de muestra, así que ClearPath no envía correos desde ella.",
+  "This is a sample home. Leave it first to delete your own account.": "Esta es una casa de muestra. Salga de ella primero para eliminar su propia cuenta.",
+  "Kitchen": "Cocina",
+  "Front porch": "Porche delantero",
+  "Sample home": "Casa de muestra",
+  "Everything here is made up, so try any button. Your own home isn't touched.": "Aquí todo es inventado, así que pruebe cualquier botón. Su propia casa no se toca.",
+  "Leave the sample": "Salir de la muestra",
+  "Look around first": "Primero eche un vistazo",
+  "Open the sample home": "Abrir la casa de muestra",
+  "Open a sample home to see what ClearPath does. It has made-up cameras, pictures and family, and it's kept apart from your own home.": "Abra una casa de muestra para ver lo que hace ClearPath. Tiene cámaras, fotos y familia inventadas, y se mantiene separada de su propia casa.",
+  "If you open the sample home, what you change there. It is kept apart from your own home.": "Si abre la casa de muestra, lo que cambie allí. Se mantiene separado de su propia casa.",
+  "The sample home: until you leave it. Otherwise it closes after a day and is deleted within a few days.": "La casa de muestra: hasta que salga de ella. Si no, se cierra después de un día y se elimina en unos días."
  }
 }

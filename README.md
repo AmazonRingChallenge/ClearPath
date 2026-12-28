@@ -47,6 +47,14 @@ The token exchange and webhook URLs also answer `GET` with 200, because the port
 2. **Account link** (`GET /ring/link?nonce&time`): Ring sends the resident here. We check that `time` is under 10 minutes old and show a consent page. Nothing is linked until they press **Connect** (affirmative opt-in).
 3. **Confirm** (`POST /ring/link`): the form has to come from our own page in the same browser (`forms.py`). We match the HMAC nonce (`Base64URL(HMAC-SHA256(key, "<time>:<account_id>"))`) to a pending token, then `POST` and `PATCH` `/v1/accounts/me/app-integrations` to finish the link, and only then promote the token to *linked*. If Ring fails, the pending token stays so the resident can retry. If only our side failed, the retry doesn't tell Ring a second time. The page then lists the resident's cameras and says what comes next. Opening the same link again in the signed-in browser shows "Already connected".
 
+### Sample home
+
+`POST /sample` gives a connected resident a made-up home to look around in (`sample.py`). Ring's reviewers can see everything there without a camera or something in the way. It's offered after connecting, on the home page until a route is marked, in setup and in Help.
+
+- It's an account of its own, with an id that starts with `sample-` and its own cookie next to the resident's. Every page and button works on it, and each page says that it's a sample.
+- It isn't connected to Ring, gets no events, refreshes or reminders, and sends no emails. Its pictures are drawings in `clearpath/sample_pictures/` (made by `scripts/sample_pictures.js`), and nothing of it is saved in the bucket.
+- Leaving deletes it. Otherwise it can't be opened after a day, and everything in the table has a TTL.
+
 ### Tokens
 
 Access tokens last about 4 hours, refresh tokens about 30 days, and **refresh tokens rotate**. `tokens.get_valid_auth` refreshes 5 minutes before expiry under a per-account DynamoDB lock, and saves the new pair with a conditional write so a stale pair never overwrites a newer one. The daily refresh keeps accounts linked even if nobody uses them for weeks. A rejected refresh token raises `RelinkRequired` and is noted (`refused_at`), so that Home asks the resident to connect again. If Ring rejects an access token early, `tokens.ask_ring` refreshes it and asks once more. When Ring is busy (429), the client waits as long as Ring says, or 1, 2 and 4 seconds, up to 8 seconds in all.

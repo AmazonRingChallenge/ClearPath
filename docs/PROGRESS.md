@@ -14,7 +14,7 @@ Everything from December 27 (Steps 15 and 16) has been on staging since that eve
 
 An outside audit on December 28 listed 28 problems to solve before launch. All are fixed in code except the Apple/Google app (not needed for the Ring Appstore) and what only Jason can do, see [After the audit](#after-the-audit).
 
-The code went through Ring's certification pre-check on December 28. It found no blockers, and the gaps in the code are fixed.
+The code went through Ring's certification pre-check on December 28. It found no blockers, and the gaps in the code are fixed. A sample home lets Ring's reviewers see everything without a camera.
 
 **Next step: Step 20**, one upload to all three functions.
 
@@ -46,7 +46,7 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 17 | New home page, Back buttons and following a moved camera | New code zip on `clearpath-staging-api` and `clearpath-staging-worker`, right after each other. No new settings or permissions | Done or part of step 18 |
 | 18 | Everything from the audit | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then open `<base>/readyz` and expect `{"status":"ok"}` | Done |
 | 19 | Alarms | Three alarms and a budget, see "Alarms by hand" in [OPERATIONS.md](OPERATIONS.md) | Before launch |
-| 20 | Fixes from Ring's certification pre-check | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then open `<base>/readyz` and expect `{"status":"ok"}` | **Next** |
+| 20 | Fixes from Ring's certification pre-check, and the sample home | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then open `<base>/readyz` and expect `{"status":"ok"}` | **Next** |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -121,7 +121,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
-| 2026-12-28 | Went through Ring's certification checklist and fixed the gaps: a clearer page after connecting, each camera's status, a message when the connection to Ring is lost, patience when Ring is busy, everything of a camera deleted when it is taken away in Ring, and more help. |
+| 2026-12-28 | Went through Ring's certification checklist and fixed the gaps: a clearer page after connecting, each camera's status, a message when the connection to Ring is lost, patience when Ring is busy, everything of a camera deleted when it is taken away in Ring, and more help. Added a sample home, kept apart from real ones, for Ring's reviewers and anyone who has just connected. |
 | 2026-12-28 | Fixed the findings of the production readiness audit: only chosen cameras are saved, nothing is lost or sent twice when something fails, old "clear" answers no longer look new, limits and checks on every entrance, alarms, locked versions, draft privacy policy and terms. |
 | 2026-12-27 | When the camera moves, ClearPath notifies the resident and finds the route in the new view for them to confirm. |
 | 2026-12-27 | Spanish added everywhere, and all December features put together for one pull request and one upload. |
