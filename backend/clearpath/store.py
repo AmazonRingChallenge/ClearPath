@@ -91,6 +91,7 @@ class TokenRecord:
     installed_at: int = 0  # epoch seconds: when the resident pressed Connect. 0 for links from before this was kept
     consent: str = ""  # which version of the privacy policy was shown then
     completed: bool = False  # while pending: Ring already has the link, only our side is left
+    refused_at: int = 0  # epoch seconds: Ring no longer accepts these tokens. 0 while it does
 
 
 @dataclass
@@ -272,6 +273,7 @@ class Member:
     used_hash: str | None = None
     used_by: str | None = None
     used_until: int = 0
+    seen_at: int = 0  # epoch seconds: when they last opened ClearPath, for the resident to see
 
 
 @dataclass
@@ -367,6 +369,7 @@ class Store(Protocol):
     def ping(self) -> None: ...  # raises if the table can't be reached
     def replace_linked(self, record: TokenRecord, expected_refresh_token: str) -> bool: ...
     # One holder at a time, for at most `lease_seconds`. The answer is needed to release it.
+    def note_refused(self, account_id: str, refresh_token: str) -> None: ...  # unless there are newer tokens
     def acquire_lock(self, account_id: str, name: str, lease_seconds: int) -> str | None: ...
     def release_lock(self, account_id: str, name: str, owner: str) -> None: ...
     def count_hit(self, what: str, who: str, window_seconds: int) -> int: ...  # how many in this window, with this one
@@ -383,6 +386,7 @@ class Store(Protocol):
     def get_camera(self, account_id: str, camera: str) -> Camera | None: ...
     def list_cameras(self, account_id: str) -> list[Camera]: ...
     def note_camera(self, camera: Camera) -> None: ...  # only if there is nothing about it yet
+    def remove_camera(self, account_id: str, camera: str) -> None: ...  # only the choices about it
     def get_watch(self, account_id: str, camera: str, route_id: str = FIRST_ROUTE) -> RouteWatch | None: ...
     def put_watch(self, watch: RouteWatch, expected_version: int) -> bool: ...  # 0 means none exists yet
     def get_alerts(self, account_id: str) -> AlertSettings | None: ...
@@ -538,6 +542,12 @@ class MemoryStore:
             self.linked[record.account_id] = record
             return True
 
+    def note_refused(self, account_id: str, refresh_token: str) -> None:
+        with self._lock:
+            current = self.linked.get(account_id)
+            if current and current.refresh_token == refresh_token and not current.refused_at:
+                self.linked[account_id] = replace(current, refused_at=int(time.time()))
+
     def acquire_lock(self, account_id: str, name: str, lease_seconds: int) -> str | None:
         with self._lock:
             held = self.locks.get((account_id, name))
@@ -616,6 +626,10 @@ class MemoryStore:
         with self._lock:
             if (camera.account_id, camera.camera) not in self.cameras:
                 self.cameras[camera.account_id, camera.camera] = camera
+
+    def remove_camera(self, account_id: str, camera: str) -> None:
+        with self._lock:
+            self.cameras.pop((account_id, camera), None)
 
     def get_watch(self, account_id: str, camera: str, route_id: str = FIRST_ROUTE) -> RouteWatch | None:
         with self._lock:
@@ -917,6 +931,7 @@ class DynamoStore:
             installed_at=int(item.get("installed_at", 0)),
             consent=item.get("consent", ""),
             completed=bool(item.get("completed", False)),
+            refused_at=int(item.get("refused_at", 0)),
         )
 
     def put_pending(self, record: TokenRecord) -> None:
@@ -1002,6 +1017,21 @@ class DynamoStore:
     def replace_linked(self, record: TokenRecord, expected_refresh_token: str) -> bool:
         item = {"PK": _pk(record.account_id), "SK": "TOKEN", "status": "linked", **asdict(record)}
         return self._put_if(item, self._Attr("refresh_token").eq(expected_refresh_token))
+
+    def note_refused(self, account_id: str, refresh_token: str) -> None:
+        same = self._Attr("refresh_token").eq(refresh_token)
+        try:
+            self.table.update_item(
+                Key={"PK": _pk(account_id), "SK": "TOKEN"},
+                UpdateExpression="SET refused_at = :now",
+                ExpressionAttributeValues={":now": int(time.time())},
+                ConditionExpression=same & (self._Attr("refused_at").not_exists() | self._Attr("refused_at").eq(0)),
+            )
+        except Exception as exc:
+            if self._conditional_failed(exc):
+                return
+            raise
+        self._changed(account_id)
 
     def acquire_lock(self, account_id: str, name: str, lease_seconds: int) -> str | None:
         owner, now = uuid.uuid4().hex, int(time.time())
@@ -1104,6 +1134,10 @@ class DynamoStore:
         item = {"PK": _pk(camera.account_id), "SK": f"CAMERA#{camera.camera}", **asdict(camera)}
         if self._put_if(item, self._Attr("PK").not_exists()):
             self._changed(camera.account_id)
+
+    def remove_camera(self, account_id: str, camera: str) -> None:
+        self.table.delete_item(Key={"PK": _pk(account_id), "SK": f"CAMERA#{camera}"})
+        self._changed(account_id)
 
     def get_camera(self, account_id: str, camera: str) -> Camera | None:
         key = {"PK": _pk(account_id), "SK": f"CAMERA#{camera}"}
@@ -1291,6 +1325,7 @@ class DynamoStore:
             used_hash=item.get("used_hash"),
             used_by=item.get("used_by"),
             used_until=int(item.get("used_until", 0)),
+            seen_at=int(item.get("seen_at", 0)),
         )
 
     def add_member(self, member: Member) -> None:

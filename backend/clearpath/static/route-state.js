@@ -26,6 +26,14 @@ export function outOfTouch(state, since) {
   return { kind: "waiting", title: t("Can't get the latest"), text };
 }
 
+/** Ring no longer accepts ClearPath's keys. Only the resident can change that. */
+export const refused = () => ({
+  kind: "problem",
+  refused: true,
+  title: t("ClearPath lost its connection to Ring"),
+  text: t("No new pictures arrive, so your routes aren't being checked. To connect again, open ClearPath in the Ring app."),
+});
+
 /** kind: "setup", "waiting", "attention", "problem" or "clear". Never says more than the pictures show. */
 export function routeState(camera) {
   const { route } = camera;
@@ -66,6 +74,7 @@ export function routeState(camera) {
   if (Date.now() - status.checked_ms > DAY) {
     return {
       kind: "waiting",
+      quiet: true,
       title: t("No new pictures lately"),
       text: t("Nothing was flagged when ClearPath last checked, {when}. It checks again when your camera sees motion.", {
         when: when(status.checked_ms),

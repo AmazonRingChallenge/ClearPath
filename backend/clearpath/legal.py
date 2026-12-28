@@ -58,7 +58,7 @@ def create_router(legal: Legal) -> APIRouter:
         else:
             contact = f"<strong>{t('(contact address to be added)')}</strong>"
         operator = html.escape(legal.operator) if legal.operator else f"<strong>{t('(business name to be added)')}</strong>"
-        body = load(name)
+        body = load(name).replace("{camera_help}", load("camera-help.html"))
         for field, value in {
             "{top}": top,
             "{contact}": contact,

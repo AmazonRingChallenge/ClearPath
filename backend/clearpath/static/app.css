@@ -160,6 +160,10 @@ button:disabled { background: rgb(var(--tint) / .08); color: var(--off); box-sha
   box-sizing: content-box; padding: .625rem; border-radius: 1rem; background: rgb(var(--tint) / .1); box-shadow: inset 0 0 0 1px var(--line);
 }
 .row > .icon:last-child:not(:first-child) { color: var(--muted); }
+.row .tag, .condition .tag { margin: .25rem 0; }
+:is(.row, .condition) .tag + .hint, .hint + .hint { display: block; }
+.row.offline > .icon, .row.offline strong { opacity: .75; }
+.condition .hint { display: block; }
 .steps { margin: 1rem 0; padding: 0; list-style: none; counter-reset: step; }
 .steps li { position: relative; margin-bottom: 1rem; padding-left: 3.25rem; min-height: 2.25rem; counter-increment: step; }
 .steps li::before {

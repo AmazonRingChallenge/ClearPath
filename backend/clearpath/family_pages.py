@@ -125,6 +125,7 @@ def create_router(
             "cameras": member.cameras,
             "pictures": member.pictures,
             "joined_at": member.joined_at or None,
+            "seen_at": member.seen_at or None,
             "invite_expires": member.invite_expires if member.invite_expires > time.time() else None,
         }
 
@@ -343,7 +344,10 @@ def create_router(
     def shared(request: Request, response: Response) -> dict:
         """Every home this person helps in. Those with something to look at come first."""
         response.headers.update(PRIVATE)
-        homes = [shared_home(h.member) for h in family.current_homes(store, request)]
+        open_homes = family.current_homes(store, request)
+        for home in open_homes:
+            family.note_seen(store, home.member)
+        homes = [shared_home(h.member) for h in open_homes]
         if not homes:
             raise HTTPException(401, t("You no longer have access."))
 

@@ -15,14 +15,18 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import replace
+from typing import TypeVar
 
 from . import metrics
 from .locks import REFRESH
-from .ring_client import RelinkRequired, RingAuth, RingClient
+from .ring_client import RelinkRequired, RingAuth, RingClient, RingError
 from .store import Store, TokenRecord
 
 log = logging.getLogger(__name__)
+
+Answer = TypeVar("Answer")
 
 REFRESH_BUFFER_SECONDS = 300
 # Longer than one refresh can take (ring_client.REFRESH_SECONDS), with saving it.
@@ -77,13 +81,19 @@ def get_valid_auth(store: Store, ring: RingClient, account_id: str, *, force_ref
                 if current.access_token != stale_access_token and not _needs_refresh(current, False):
                     return RingAuth.for_account(current.access_token, account_id)
 
-                fresh = ring.refresh(current.refresh_token, account_id)
+                try:
+                    fresh = ring.refresh(current.refresh_token, account_id)
+                except RelinkRequired:
+                    # So the pages can ask the resident to connect again. The next refresh that works takes it back.
+                    store.note_refused(account_id, current.refresh_token)
+                    raise
                 updated = replace(
                     current,
                     access_token=fresh.access_token,
                     refresh_token=fresh.refresh_token,
                     expires_at=fresh.expires_at,
                     updated_at=int(time.time()),
+                    refused_at=0,
                 )
                 if not _save(store, updated, current.refresh_token):
                     log.warning("refreshed token not saved: a newer pair was already stored")
@@ -103,6 +113,16 @@ def get_valid_auth(store: Store, ring: RingClient, account_id: str, *, force_ref
             return RingAuth.for_account(current.access_token, account_id)
         if time.monotonic() > deadline:
             raise TimeoutError("timed out waiting for another token refresh")
+
+
+def ask_ring(store: Store, ring: RingClient, account_id: str, ask: Callable[[RingAuth], Answer]) -> Answer:
+    """`ask` with a valid token. If Ring says the token stopped working early, once more with a new one."""
+    try:
+        return ask(get_valid_auth(store, ring, account_id))
+    except RingError as exc:
+        if exc.status != 401:
+            raise
+    return ask(get_valid_auth(store, ring, account_id, force_refresh=True))
 
 
 def refresh_if_old(store: Store, ring: RingClient, account_id: str) -> bool:

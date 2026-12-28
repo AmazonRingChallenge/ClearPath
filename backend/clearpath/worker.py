@@ -12,15 +12,20 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from . import metrics
+from .cameras import device_of
 from .capture import ImageCapture, ImageNotReady
 from .deletion import delete_after_removal, delete_everything
 from .envelope import BadEvent, check_event, happened_at
+from .images import camera_id
 from .jobs import CHECK_PICTURE, FINISH_DELETION, REFRESH, REMINDERS
+from .locks import EDIT, held
+from .places import Places, forget_camera
 from .ring_client import RelinkRequired, RingClient
 from .store import Store
-from .tokens import refresh_if_old
+from .tokens import ask_ring, refresh_if_old
 
 if TYPE_CHECKING:
+    from .images import ImageStore
     from .reminders import Reminders
 
 log = logging.getLogger(__name__)
@@ -93,10 +98,13 @@ def handle_event(
             if waiting != [None]:
                 attrs["component_ids"] = waiting  # the others are done
             raise ImageNotReady("no image yet")
+    elif event_type == "device_removed":
+        if ring and capture and capture.images and account_id and device:
+            _forget_if_removed(store, capture.images, ring, account_id, device)
     elif event_type in {
+        # Nothing to keep: the pages ask Ring for the cameras, and whether they are online, when they show them.
         "app_integration_added",
         "device_added",
-        "device_removed",
         "device_online",
         "device_offline",
         "subscription_activated",
@@ -105,6 +113,29 @@ def handle_event(
         log.info("event received", extra={"type": event_type, "account_id": account_id, "device": device})
     else:
         log.warning("unhandled event type", extra={"type": event_type})
+
+
+def _forget_if_removed(store: Store, images: ImageStore, ring: RingClient, account_id: str, device: str) -> None:
+    """ClearPath may no longer use this device, so nothing about it stays. Ring sends this event once for
+    each permission that covered it, and late ones after it was added again, so Ring's list decides."""
+    ids = {"account_id": account_id, "device": device}
+    if store.get_linked(account_id) is None:
+        return
+    try:
+        devices = ask_ring(store, ring, account_id, ring.list_devices)
+    except RelinkRequired:
+        log.warning("removed device not confirmed: the account needs relinking", extra=ids)
+        return
+    if any(str(d["id"]) == device for d in devices):
+        log.info("device kept: Ring still lists it", extra=ids)
+        return
+    with held(store, account_id, EDIT, seconds=60, wait=10):
+        places = Places(store, account_id, {camera for camera, _ in images.list_pictures(account_id)})
+        for camera in [c for c in places.cameras if device_of(c) == camera_id(device)]:
+            # First, so that a picture on its way is dropped (capture.py).
+            store.remove_camera(account_id, camera)
+            forget_camera(store, images, places, camera)
+    log.info("device removed: its routes and pictures are deleted", extra=ids)
 
 
 def _own_job(

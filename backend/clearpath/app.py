@@ -36,18 +36,22 @@ from .emails import EmailSender
 from .envelope import MAX_WEBHOOK_BYTES, BadEvent, check_event
 from .events import EventQueue
 from .images import ImageStore
-from .i18n import t
+from .i18n import later, t
 from .legal import Legal
 from .limits import BodyLimit, Limiter, TooMany
 from .pages import NAV, ViewMiddleware, icon, render, static_files
 from .push import PushSender
 from .ring_client import RingAuth, RingClient, RingError
-from .sessions import sign_in
+from .sessions import current_session, sign_in
 from .store import Store, TokenRecord
 
 log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 64_000  # our own forms and pages send far less
+NO_CAMERAS = later(
+    "Ring didn't list a camera that ClearPath may use. "
+    "To add one, open the Ring Appstore in the Ring app, then My Apps and ClearPath, and add the camera there."
+)
 READY_SECONDS = 15  # how long an answer from /readyz is used again
 
 
@@ -179,7 +183,22 @@ def create_app(deps: Deps) -> FastAPI:
             return render(t("Link incomplete"), body, status=400)
         if not is_fresh_link_time(time):
             return expired(t("Link expired"), 400)
-        return ask_to_connect(request, nonce, time)
+        return already_connected(request, nonce, time) or ask_to_connect(request, nonce, time)
+
+    def already_connected(request: Request, nonce: str, time: str) -> HTMLResponse | None:
+        """For someone who opens the link again after it worked, in the browser it signed in."""
+        session = current_session(deps.store, request)
+        if session is None or not nonce_matches(nonce, time, session.account.account_id, signing_key):
+            return None
+        if any(r.account_id == session.account.account_id for r in deps.store.list_pending()):
+            return None  # connecting again, with new tokens
+        body = f"""
+<header class="headline clear"><span class="badge">{icon("check")}</span>
+<div><h1>{t("Already connected")}</h1>
+<p>{t("Connected as {account}.", account=html.escape(session.account.account_identifier))}</p></div></header>
+<div class="actions"><a class="button" href="/">{t("Go to the home page")}</a></div>
+"""
+        return render(t("Already connected"), body, nav=NAV)
 
     def ask_to_connect(request: Request, nonce: str, time: str, problem: str = "") -> HTMLResponse:
         # Affirmative opt-in: nothing is linked until the resident presses Connect.
@@ -226,7 +245,7 @@ def create_app(deps: Deps) -> FastAPI:
         )
         if matched is None:
             # Expired (pending tokens live 15 minutes), already completed, or never arrived.
-            return expired(t("Link not found"), 404)
+            return already_connected(request, nonce, time) or expired(t("Link not found"), 404)
         try:
             if not matched.completed:  # if only our side failed last time, Ring has it already
                 auth = RingAuth.for_account(matched.access_token, matched.account_id)
@@ -247,18 +266,31 @@ def create_app(deps: Deps) -> FastAPI:
             body = message(t("We couldn't finish connecting"), t("Please try again from the Ring app in a few minutes."))
             return render(t("Could not connect"), body, status=502)
         log.info("account linked", extra={"account_id": matched.account_id})
+        home_link = '<a class="button{}" href="/">' + t("Go to the home page") + "</a>"
+        if deps.store.list_routes(matched.account_id):  # connected again
+            next_steps = f"""<p>{t("Your routes are still here, and ClearPath keeps checking them.")}</p>
+<div class="actions">{home_link.format("")}</div>"""
+        else:
+            next_steps = f"""<section class="card"><h2>{t("What happens next")}</h2>
+<p>{t("Nothing is saved yet. Three short steps set up your walking route and alerts. After that, ClearPath checks the route each time your camera sees movement, and tells you when something seems to stay in the way.")}</p>
+<div class="actions"><a class="button" href="/setup">{t("Start setup")}</a>{home_link.format(" secondary")}</div></section>"""
         body = f"""
 <header class="headline clear"><span class="badge">{icon("check")}</span>
 <div><h1>{t("ClearPath is connected")}</h1>
 <p>{t("Connected as {account}.", account=html.escape(matched.account_identifier))}</p></div></header>
-<section class="card"><p>{t("Next, three short steps set up your walking route and alerts.")}</p>
-<div class="actions"><a class="button" href="/setup">{t("Start setup")}</a></div></section>
+<h2>{t("Your cameras")}</h2>
+<ul class="rows" id="devices"></ul>
+<p class="hint" id="finding">{t("Asking Ring for your cameras…")}</p>
+<p class="note" id="none" hidden>{t(NO_CAMERAS)}</p>
+{next_steps}
+<p id="message" role="alert" hidden></p>
 <p class="hint">{t(
     "You're signed in to ClearPath in this browser. If other people use this device, "
     "you can sign out in Settings when you're done."
 )}</p>
 """
-        response = render(t("Connected"), body, nav=NAV)
+        # The page asks for the cameras itself. Waiting for Ring here could lose this answer.
+        response = render(t("Connected"), body, nav=NAV, scripts=["connected.js"])
         # The nonce proved which Ring account this is, so no password is needed.
         sign_in(deps.store, response, matched.account_id)
         return response

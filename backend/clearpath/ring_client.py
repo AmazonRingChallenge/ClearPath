@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +22,10 @@ API_BASE_URL = "https://api.amazonvision.com"
 DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 # A refresh in all, however slowly the answer arrives. It has to end before its lock does (tokens.py).
 REFRESH_SECONDS = 20
+# When Ring says it's too busy (429): wait 1, 2 and 4 seconds, or as long as Ring asks, but never past this
+# many seconds in all. Someone may be waiting for the page, and a refresh has to end before its lock does.
+BUSY_WAITS = (1, 2, 4)
+BUSY_SECONDS = 8
 MAX_REPLY_BYTES = 1_000_000
 MAX_IMAGE_BYTES = 20_000_000
 
@@ -86,11 +91,19 @@ class Image:
 
 
 class RingClient:
-    def __init__(self, client_id: str, client_secret: str, user_agent: str, http: httpx.Client | None = None):
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        user_agent: str,
+        http: httpx.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
         self.client_id = client_id
         self.client_secret = client_secret
         self.user_agent = user_agent
         self.http = http or httpx.Client(timeout=DEFAULT_TIMEOUT)
+        self.sleep = sleep
 
     # ── helpers ────────────────────────────────────────────────────────────
     def _headers(self, hardware_id: str, access_token: str | None = None, **extra: str) -> dict[str, str]:
@@ -104,6 +117,24 @@ class RingClient:
         if res.is_success:
             return
         raise RingError(label, res.status_code, res.text, res.headers.get("Retry-After"))
+
+    def _patiently(self, ask: Callable[[], httpx.Response]) -> httpx.Response:
+        """Ask again when Ring is too busy. A request answered with 429 wasn't carried out, so that is safe."""
+        started, waited = time.monotonic(), 0.0
+        for wait in BUSY_WAITS:
+            res = ask()
+            if res.status_code != 429:
+                return res
+            asked = res.headers.get("Retry-After", "")
+            wait = max(wait, int(asked)) if asked.isdigit() else wait
+            if max(time.monotonic() - started, waited) + wait > BUSY_SECONDS:
+                return res
+            self.sleep(wait)
+            waited += wait
+        return ask()
+
+    def _send(self, method: str, url: str, **request: Any) -> httpx.Response:
+        return self._patiently(lambda: self.http.request(method, url, **request))
 
     def _read(self, method: str, url: str, seconds: float, max_bytes: int, **request: Any) -> httpx.Response:
         """A request with a limit on the whole answer. httpx's own timeouts start again with every piece."""
@@ -121,7 +152,8 @@ class RingClient:
 
     # ── OAuth ──────────────────────────────────────────────────────────────
     def exchange_code(self, code: str) -> TokenResponse:
-        res = self.http.post(
+        res = self._send(
+            "POST",
             OAUTH_TOKEN_URL,
             headers=self._headers(app_hardware_id(self.client_id)),
             data={
@@ -136,18 +168,20 @@ class RingClient:
 
     def refresh(self, refresh_token: str, account_id: str) -> TokenResponse:
         """Ring rotates refresh tokens: the caller must store the returned pair."""
-        res = self._read(
-            "POST",
-            OAUTH_TOKEN_URL,
-            REFRESH_SECONDS,
-            MAX_REPLY_BYTES,
-            headers=self._headers(account_hardware_id(account_id)),
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-            },
+        res = self._patiently(
+            lambda: self._read(
+                "POST",
+                OAUTH_TOKEN_URL,
+                REFRESH_SECONDS,
+                MAX_REPLY_BYTES,
+                headers=self._headers(account_hardware_id(account_id)),
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                },
+            )
         )
         if res.status_code in (400, 401):
             raise RelinkRequired(f"refresh rejected: {res.status_code}")
@@ -157,7 +191,8 @@ class RingClient:
     # ── Users and app integrations ─────────────────────────────────────────
     def get_user_with_token(self, access_token: str) -> dict[str, Any]:
         """GET /v1/users/me right after exchange, before the account id is known."""
-        res = self.http.get(
+        res = self._send(
+            "GET",
             f"{API_BASE_URL}/v1/users/me",
             headers=self._headers(app_hardware_id(self.client_id), access_token),
         )
@@ -168,16 +203,17 @@ class RingClient:
         """POST (verifies the nonce, status 'awaiting') then PATCH status 'completed'."""
         url = f"{API_BASE_URL}/v1/accounts/me/app-integrations"
         headers = self._headers(auth.hardware_id, auth.access_token, **{"Content-Type": "application/json"})
-        post = self.http.post(url, headers=headers, json={"account_identifier": account_identifier, "nonce": nonce})
+        post = self._send("POST", url, headers=headers, json={"account_identifier": account_identifier, "nonce": nonce})
         self._raise_for("app-integrations POST", post)
-        patch = self.http.patch(
-            url, headers=headers, json={"account_identifier": account_identifier, "status": "completed"}
+        patch = self._send(
+            "PATCH", url, headers=headers, json={"account_identifier": account_identifier, "status": "completed"}
         )
         self._raise_for("app-integrations PATCH", patch)
 
     def pause_app_integration(self, auth: RingAuth) -> None:
         """Back to status 'awaiting': Ring stops processing events, and the link stays until the resident removes it."""
-        res = self.http.patch(
+        res = self._send(
+            "PATCH",
             f"{API_BASE_URL}/v1/accounts/me/app-integrations",
             headers=self._headers(auth.hardware_id, auth.access_token, **{"Content-Type": "application/json"}),
             json={"status": "awaiting"},
@@ -186,10 +222,12 @@ class RingClient:
 
     # ── Devices and media ──────────────────────────────────────────────────
     def list_devices(self, auth: RingAuth) -> list[dict[str, Any]]:
-        """Devices with status, capabilities and configurations resolved from `included`."""
-        res = self.http.get(
+        """Devices with status, capabilities and configurations resolved from `included`. Ring could also say
+        where each one is, but nothing here needs that."""
+        res = self._send(
+            "GET",
             f"{API_BASE_URL}/v1/devices",
-            params={"include": "status,capabilities,location,configurations"},
+            params={"include": "status,capabilities,configurations"},
             headers=self._headers(auth.hardware_id, auth.access_token),
         )
         self._raise_for("devices", res)
@@ -206,6 +244,7 @@ class RingClient:
             configs = related(d, "configurations") or {}
             status = related(d, "status") or {}
             e2e = configs.get("e2e_encryption")
+            motion = configs.get("motion_detection")
             devices.append(
                 {
                     "id": d["id"],
@@ -215,6 +254,7 @@ class RingClient:
                     # when its capabilities describe video. Verify on the real account.
                     "has_camera": bool(caps and caps.get("video")),
                     "e2e_encrypted": bool(e2e.get("enabled")) if isinstance(e2e, dict) else None,
+                    "motion_off": isinstance(motion, dict) and motion.get("enabled") == "off",
                     "capabilities": caps,
                 }
             )
@@ -248,6 +288,7 @@ class RingClient:
         if component_id is not None:
             body["components"] = [{"component_id": str(component_id)}]
 
+        # Not _send: capture.py waits longer than that when there is no image, or Ring is too busy.
         res = self.http.post(
             f"{API_BASE_URL}/v1/devices/{device_id}/media/image/download",
             headers=self._headers(auth.hardware_id, auth.access_token, **{"Content-Type": "application/json"}),

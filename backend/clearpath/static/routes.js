@@ -4,6 +4,7 @@
 // Corners are kept as shares of the picture's width and height (0 to 1).
 import { $, api, button, element, icon, imageUrl, say, send, sentence, setBack, stage, svgPoints, t, tag, when } from "./app.js";
 import { wrong } from "./mistake.js";
+import { cameraRow, condition, ringCameras } from "./ring-cameras.js";
 import { routeState } from "./route-state.js";
 import { obstruction, thing } from "./tasks.js";
 
@@ -109,11 +110,8 @@ const PICK = {
 async function showChoose() {
   const list = $("choices");
   const row = (camera) =>
-    element(
-      "li",
-      { className: "row" },
-      icon("camera"),
-      element("span", {}, element("strong", {}, camera.name)),
+    cameraRow(
+      camera,
       button(t("Use this camera"), async (event) => {
         event.target.disabled = true;
         try {
@@ -126,15 +124,21 @@ async function showChoose() {
         }
       }, "secondary small"),
     );
-  const known = cameras.filter((c) => !c.chosen);
-  list.replaceChildren(...known.map(row));
+  // Without Ring's answer there is only what ClearPath knows itself.
+  const draw = (atRing = []) => {
+    const known = cameras.filter((c) => !c.chosen).map((c) => {
+      const there = atRing.find((r) => r.id === c.id);
+      return there ? { ...there, name: c.named ? c.name : there.name } : { online: null, ...c };
+    });
+    list.replaceChildren(...[...known, ...atRing.filter((r) => !r.listed)].map(row));
+  };
+  draw();
   $("finding").hidden = false;
   $("none").hidden = true;
   show("choose", cameras.some((c) => c.chosen) ? showList : null);
   let problem = "";
   try {
-    const found = (await api("/api/cameras/ring")).cameras;
-    list.append(...found.map(row));
+    draw(await ringCameras());
   } catch (error) {
     problem = error.message;
   }
@@ -641,7 +645,8 @@ function routeRow(camera, route) {
 
 function cameraPart(camera) {
   const head = element("h2", {}, camera.name);
-  const part = element("section", { className: "camera" }, head);
+  const part = element("section", { className: "camera" }, head, element("p", { className: "condition", hidden: true }));
+  part.dataset.device = camera.id.split("/")[0];
   const update = (body, done) => change(() => send("POST", "/api/camera", { camera: camera.id, ...body }), showList, done);
   if (!camera.chosen) {
     part.append(
@@ -682,6 +687,20 @@ function showList() {
   $("routes").replaceChildren(...cameras.map(cameraPart));
   $("add-camera").onclick = showChoose;
   show("saved");
+  showConditions();
+}
+
+/** Adds what Ring says about each camera, once it answers. The list is useful without it. */
+async function showConditions() {
+  const atRing = await ringCameras().catch(() => null);
+  if (!atRing) return;
+  for (const part of document.querySelectorAll("#routes > .camera")) {
+    const there = atRing.find((c) => c.id === part.dataset.device);
+    const place = part.querySelector(".condition");
+    const gone = t("Ring doesn't list this camera for ClearPath any more, so no new pictures arrive. To add it again, open the Ring Appstore in the Ring app, then My Apps and ClearPath.");
+    place.replaceChildren(...(there ? condition(there) : [element("span", { className: "hint" }, gone)]));
+    place.hidden = !place.childElementCount;
+  }
 }
 
 // ── Start ────────────────────────────────────────────────────────────────

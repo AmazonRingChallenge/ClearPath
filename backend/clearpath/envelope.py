@@ -52,7 +52,7 @@ class BadEvent(ValueError):
 def check_event(payload: Any) -> None:
     try:
         event = _Envelope.model_validate(payload)
-        acted_on = event.data.type in ("motion_detected", "app_integration_removed")
+        acted_on = event.data.type in ("motion_detected", "device_removed", "app_integration_removed")
         attributes = _Attributes.model_validate(event.data.attributes or {}) if acted_on else _Attributes()
     except ValidationError as exc:
         raise BadEvent(", ".join(sorted({".".join(map(str, e["loc"][:3])) or "event" for e in exc.errors()}))) from None
