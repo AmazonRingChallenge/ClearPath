@@ -36,7 +36,7 @@ export function compare({ before, now = t("Now"), ...picture }) {
   };
   el.classList.add("compare");
   el.append(...extras);
-  // Start just left of the yellow box, so what's in the way is in full view.
+  // Start just left of the box, so what's in the way is in full view.
   cut(picture.box ? Math.min(50, Math.max(8, picture.box[0] * 100 - 4)) : 50);
   return el;
 }

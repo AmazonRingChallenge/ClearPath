@@ -229,8 +229,14 @@ class ObstructionFinder:
         self, old: RouteWatch, result: Comparison, picture: Picture, taken_ms: int, lessons: list[Lesson]
     ) -> RouteWatch:
         if result.problem:
-            repeats = old.problem_count + 1 if old.problem == result.problem else 1
-            return replace(old, last_ms=taken_ms, problem=result.problem, problem_count=repeats)
+            again = old.problem == result.problem
+            return replace(
+                old,
+                last_ms=taken_ms,
+                problem=result.problem,
+                problem_count=old.problem_count + 1 if again else 1,
+                problem_since_ms=(old.problem_since_ms if again else 0) or taken_ms,
+            )
 
         earlier: dict[int, Picture | None] = {}
         things: list[WatchedThing] = []
@@ -291,5 +297,11 @@ class ObstructionFinder:
         # If there are too many, keep the possible obstructions and the newest of the rest.
         things.sort(key=lambda t: (bool(t.flagged_ms), t.seen_ms, t.sightings), reverse=True)
         return replace(
-            old, last_ms=taken_ms, checked_ms=taken_ms, problem=None, problem_count=0, things=things[:MAX_THINGS]
+            old,
+            last_ms=taken_ms,
+            checked_ms=taken_ms,
+            problem=None,
+            problem_count=0,
+            problem_since_ms=0,
+            things=things[:MAX_THINGS],
         )

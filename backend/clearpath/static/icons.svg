@@ -8,7 +8,21 @@
 <symbol id="account" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
 <symbol id="check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
 <symbol id="alert" viewBox="0 0 24 24"><path d="M12 7v6M12 17v.01"/><circle cx="12" cy="12" r="9"/></symbol>
+<symbol id="bang" viewBox="0 0 24 24"><path d="M12 5.500v8M12 18v.01"/></symbol>
+<symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10.500" width="14" height="9.500" rx="2.500"/><path d="M8 10.500V8a4 4 0 0 1 8 0v2.500"/></symbol>
+<symbol id="spot" viewBox="0 0 24 24"><path d="M4 8.500V6a2 2 0 0 1 2-2h2.500M15.500 4H18a2 2 0 0 1 2 2v2.500M20 15.500V18a2 2 0 0 1-2 2h-2.500M8.500 20H6a2 2 0 0 1-2-2v-2.500"/><circle cx="12" cy="12" r="2.500"/></symbol>
+<symbol id="shoes" viewBox="0 0 24 24"><path d="M3 8v8.500a1.500 1.500 0 0 0 1.500 1.500h15a1.500 1.500 0 0 0 1.500-1.500c0-2-1.500-2.800-3.500-3.300-2.300-.6-4-2.200-5-5.200L9 9.500C7 10.300 5 9.800 3 8ZM3 15h18M12.500 11l1.800-.9M14 13l1.700-1"/></symbol>
+<symbol id="box" viewBox="0 0 24 24"><path d="m12 3.500 8 4v9l-8 4-8-4v-9ZM4 7.500l8 4 8-4M12 11.500v9M8 5.500l8 4"/></symbol>
+<symbol id="basket" viewBox="0 0 24 24"><path d="M3.500 9h17l-1.800 9.500a1.800 1.800 0 0 1-1.800 1.500H7.100a1.800 1.800 0 0 1-1.800-1.500ZM7 9l3-5M17 9l-3-5M9.500 12.500l.4 4M14.500 12.500l-.4 4"/></symbol>
+<symbol id="bag" viewBox="0 0 24 24"><path d="M5.500 8h13l1 10.300a1.600 1.600 0 0 1-1.600 1.700H6.100a1.600 1.600 0 0 1-1.600-1.700ZM8.500 11V7.500a3.500 3.500 0 0 1 7 0V11"/></symbol>
+<symbol id="chair" viewBox="0 0 24 24"><path d="M7 4v9.500M17 4v9.500M7 6.500h10M7 9.500h10M5.500 13.500h13M7 13.500V20M17 13.500V20"/></symbol>
+<symbol id="clothes" viewBox="0 0 24 24"><path d="M9 4 4 6.500 2.800 11l3.200.8V20h12v-8.200l3.200-.8L20 6.500 15 4a3 3 0 0 1-6 0Z"/></symbol>
+<symbol id="cord" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10v3a5 5 0 0 1-10 0ZM12 15v2.500a3 3 0 0 0 6 0"/></symbol>
+<symbol id="plant" viewBox="0 0 24 24"><path d="M7 15h10l-1.200 5H8.200ZM12 15V9M12 11C8.500 11 6 9 6 5.500 9.500 5.500 12 7.500 12 11ZM12 9c0-3 2-5 5.500-5C17.500 7.500 15 9 12 9Z"/></symbol>
+<symbol id="lamp" viewBox="0 0 24 24"><path d="M8.500 4h7l3 8h-13ZM12 12v8M8.500 20h7"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M6 4h12v16H7.500A1.500 1.500 0 0 1 6 18.500ZM6 18.500A1.500 1.500 0 0 1 7.500 17H18M9.500 8h5"/></symbol>
 <symbol id="camera" viewBox="0 0 24 24"><rect x="3.5" y="7" width="17" height="12" rx="2.5"/><path d="M8.5 7 10 4.5h4L15.5 7"/><circle cx="12" cy="13" r="3"/></symbol>
+<symbol id="back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
 <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
 <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3.5 19 6v5.5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6Z"/><path d="m9 12 2.2 2.2L15.2 10"/></symbol>
 <symbol id="phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></symbol>

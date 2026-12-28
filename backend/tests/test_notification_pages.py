@@ -89,6 +89,13 @@ def test_choices_are_kept_when_a_second_device_is_added(home):
     assert again["alerts"] is False and len(again["devices"]) == 2
 
 
+def test_the_camera_moved_message_is_on_until_turned_off(home):
+    jane = home.resident()
+    assert jane.get("/api/notifications").json()["moved"] is True
+    assert jane.put("/api/notifications", json={**CHOICES, "moved": False}).json()["moved"] is False
+    assert jane.put("/api/notifications", json=CHOICES).json()["moved"] is False  # a page from before this existed
+
+
 def test_strange_input_is_refused(home):
     jane = home.resident()
     bad = [{"endpoint": "https://169.254.169.254/"}, {"p256dh": "AAAA"}, {"auth": "x"}]
@@ -254,3 +261,12 @@ def test_the_notification_script_covers_the_whole_site(home):
 def test_our_own_key_is_made_once(store):  # noqa: F811
     assert store.push_key(lambda: "first") == "first"
     assert store.push_key(lambda: "second") == "first"
+
+
+def test_family_goes_back_to_the_home_they_were_looking_at(home):
+    home.resident()
+    ann, _ = home.helper()
+    where = ann.get("/api/shared").json()["homes"][0]["id"]
+    assert f'id="page-back" href="/shared#{where}"' in ann.get(f"/shared/notifications?home={where}").text
+    assert f'id="page-back" href="/shared/notifications?home={where}"' in ann.get(f"/shared/week?home={where}").text
+    assert 'id="page-back"' not in ann.get("/shared").text

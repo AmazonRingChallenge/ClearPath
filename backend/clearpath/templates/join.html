@@ -2,13 +2,7 @@
 <section id="loading"><p class="hint">[[Opening your invitation…]]</p></section>
 
 <section id="invitation" hidden>
-  <div class="hero">
-    <img src="/static/scene-clear.svg" alt="">
-    <div>
-      <h1 tabindex="-1" id="title"></h1>
-      <p id="hello"></p>
-    </div>
-  </div>
+  <header class="headline "><span class="badge"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#family"/></svg></span><div><h1 tabindex="-1" id="title"></h1><p id="hello"></p></div></header>
   <div class="card">
     <h2>[[Before you join]]</h2>
     <p id="sees"></p>
@@ -20,12 +14,12 @@
 </section>
 
 <section id="used" hidden>
-  <div class="hero">
-    <img src="/static/scene-waiting.svg" alt="">
+  <header class="headline">
+    <span class="badge"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#history"/></svg></span>
     <div>
       <h1 tabindex="-1">[[This invitation doesn't work any more]]</h1>
       <p>[[Each link works once, for 7 days. Ask the person who invited you for a new one.]]</p>
       <p>[[Joined on this device already? <a href="/shared">Open ClearPath</a>]]</p>
     </div>
-  </div>
+  </header>
 </section>

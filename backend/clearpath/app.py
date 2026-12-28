@@ -56,8 +56,8 @@ class Deps:
 # ── Pages ───────────────────────────────────────────────────────────────────
 
 def message(heading: str, text: str) -> str:
-    return f"""<div class="hero"><img src="/static/scene-waiting.svg" alt="">
-<div><h1>{heading}</h1><p>{text}</p></div></div>"""
+    return f"""<header class="headline"><span class="badge">{icon("history")}</span>
+<div><h1>{heading}</h1><p>{text}</p></div></header>"""
 
 
 def expired(title: str, status: int) -> HTMLResponse:
@@ -178,11 +178,11 @@ def create_app(deps: Deps) -> FastAPI:
             return render(t("Could not connect"), body, status=502)
         log.info("account linked", extra={"account_id": matched.account_id})
         body = f"""
-<div class="hero"><img src="/static/scene-clear.svg" alt="">
+<header class="headline clear"><span class="badge">{icon("check")}</span>
 <div><h1>{t("ClearPath is connected")}</h1>
-<p>{t("Connected as {account}.", account=html.escape(matched.account_identifier))}</p>
-<p>{t("Next, three short steps set up your walking route and alerts.")}</p>
-<div class="actions"><a class="button" href="/setup">{t("Start setup")}</a></div></div></div>
+<p>{t("Connected as {account}.", account=html.escape(matched.account_identifier))}</p></div></header>
+<section class="card"><p>{t("Next, three short steps set up your walking route and alerts.")}</p>
+<div class="actions"><a class="button" href="/setup">{t("Start setup")}</a></div></section>
 <p class="hint">{t(
     "You're signed in to ClearPath in this browser. If other people use this device, "
     "you can sign out in Settings when you're done."

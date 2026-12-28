@@ -1,11 +1,8 @@
-<div class="hero">
-  <img src="/static/scene-{scene}.svg" alt="">
-  <div>
-    <h1>{title}</h1>
-    <ul class="ticks">{items}</ul>
-    <div class="actions"><a class="button" href="/">[[Go to the home page]]</a></div>
-  </div>
-</div>
+<header class="headline {kind}"><span class="badge">{badge}</span><div><h1>{title}</h1></div></header>
+<section class="card">
+  <ul class="ticks">{items}</ul>
+  <div class="actions"><a class="button" href="/">[[Go to the home page]]</a></div>
+</section>
 <h2>[[If you'd like to do more]]</h2>
 <ul class="rows">
   <li><a class="row" href="/install"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#phone"/></svg><span><strong>[[Put ClearPath on your phone]]</strong>[[Open it from your home screen, like any app]]</span><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#next"/></svg></a></li>

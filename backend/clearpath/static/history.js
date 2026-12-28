@@ -26,7 +26,7 @@ function entry(found, cameras, reload) {
     before: clear && imageUrl("reference", found.camera, clear),
     now: found.ended ? t("Then") : t("Now"),
     src: imageUrl("picture", found.camera, found.seen_ms),
-    alt: t("Picture of the walking route, with a yellow box around the possible obstruction"),
+    alt: t("Picture of the walking route, with a box around the possible obstruction"),
     box: found.box,
     onerror: () => details.remove(), // pictures are deleted after 7 days
   });
@@ -50,8 +50,8 @@ function entry(found, cameras, reload) {
 function empty() {
   return element(
     "div",
-    { className: "hero" },
-    element("img", { alt: "", src: "/static/scene-clear.svg" }),
+    { className: "card empty clear" },
+    element("span", { className: "badge" }, icon("check")),
     element(
       "div",
       {},

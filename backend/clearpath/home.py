@@ -40,7 +40,7 @@ def create_router(store: Store) -> APIRouter:
         if current_session(store, request) is None:
             if current_homes(store, request):
                 return RedirectResponse("/shared", status_code=303)
-            return render(t("A clear path through home"), load("welcome.html"))
+            return render(t("A clear path through home"), load("welcome.html"), wide=True)
         homes = len(current_homes(store, request))
         label = t("The home you help with") if homes == 1 else t("The {count} homes you help with", count=homes)
         helping = f'<p><a class="button secondary" href="/shared">{icon("family")}{label}</a></p>' if homes else ""

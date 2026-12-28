@@ -102,9 +102,11 @@ const clock = (minutes) => new Date(2000, 0, 1, 0, minutes).toLocaleTimeString(l
 
 function showChoices() {
   const reachable = state.devices.length > 0;
-  for (const name of ["alerts", "bedtime", "weekly"]) $(name).checked = state[name];
+  for (const name of ["alerts", "moved", "bedtime", "weekly"]) $(name).checked = state[name];
   // Leave a choice that's already on, so it can always be turned off.
   $("alerts").disabled = !reachable && !state.alerts;
+  $("moved-field").hidden = state.moved === null; // family can't update the route
+  $("moved").disabled = !reachable;
   $("bedtime").disabled = !reachable && !state.bedtime;
   $("weekly").disabled = !reachable && !state.email && !state.weekly;
   $("bedtime-at").replaceChildren(...state.bedtimes.map((m) => element("option", { value: m, selected: m === state.bedtime_at }, clock(m))));
@@ -123,6 +125,7 @@ const choose = () =>
         bedtime: $("bedtime").checked,
         bedtime_at: Number($("bedtime-at").value),
         weekly: $("weekly").checked,
+        ...(family ? {} : { moved: $("moved").checked }),
         zone,
       }),
     t("Saved."),
@@ -177,7 +180,7 @@ async function start() {
 }
 
 $("see-week").firstElementChild.href += home;
-for (const id of ["alerts", "bedtime", "weekly", "bedtime-at"]) $(id).onchange = choose;
+for (const id of ["alerts", "moved", "bedtime", "weekly", "bedtime-at"]) $(id).onchange = choose;
 $("choices").onsubmit = $("turns").onsubmit = (event) => event.preventDefault();
 start().catch((error) => {
   $("loading").hidden = true;

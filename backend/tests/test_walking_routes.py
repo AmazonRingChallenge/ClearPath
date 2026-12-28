@@ -122,6 +122,7 @@ def test_choose_a_picture_and_save_a_route(home):
             {
                 "id": CAMERA,
                 "name": "Camera 1",
+                "named": False,
                 "off": False,
                 "pictures": [3000, 2000, 1000],
                 "routes": [],

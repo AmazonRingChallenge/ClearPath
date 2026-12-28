@@ -66,6 +66,7 @@ class ChoicesInput(BaseModel):
     bedtime: bool
     bedtime_at: int
     weekly: bool
+    moved: bool | None = None  # left out for family, who don't get it
     zone: str = Field(default="", max_length=64)
 
 
@@ -133,6 +134,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
             "bedtime_at": settings.bedtime_at,
             "bedtimes": list(BEDTIMES),
             "weekly": settings.weekly,
+            "moved": settings.moved if person.member is None else None,
             "email": mask_email(contact[0]) if contact else None,
             "turns": turns,
         }
@@ -166,7 +168,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
         def choose(who: Signed, body: ChoicesInput) -> dict:
             if body.bedtime_at not in BEDTIMES:
                 raise HTTPException(422, t("Choose one of the times in the list."))
-            chosen = body.model_dump(exclude={"zone"})
+            chosen = body.model_dump(exclude={"zone"}, exclude_none=True)
             change(who.person, lambda s: replace(s, **chosen), body.zone)
             log.info("notifications changed", extra={"account_id": who.person.account_id, "person": who.person.id})
             return state(who.person)

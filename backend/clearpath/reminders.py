@@ -9,6 +9,8 @@ Ring's design guide asks for at most one routine email or text a day, with a cho
 get and how often. So for each person, and only if they turned it on:
 
   possible obstruction   one notification a day, and not at night (it waits until morning)
+  camera moved           once each time it moves, at most one a day, and not at night. Only to the
+                         resident, who can update the route
   bedtime check          one a day, at the time they chose
   weekly summary         Sunday evening. By email if they confirmed an address, and then it is
                          that day's only email: it waits if an alert was emailed the same day,
@@ -25,6 +27,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from statistics import median
+from urllib.parse import urlencode
 
 from .alerts import DAY_SECONDS, ObstructionAlerts, email_link, news, roughly, tell_family
 from .emails import Email, EmailSender, compose
@@ -40,6 +43,8 @@ log = logging.getLogger(__name__)
 
 BEDTIME_WINDOW = 90  # minutes; after that it's too late to be useful
 FRESH_SECONDS = 6 * 60 * 60  # how old a picture the bedtime check may still go by
+# Someone sitting in front of the camera hides the view too, so wait until it has lasted.
+MOVED_PICTURES, MOVED_FOR_MS = 3, 30 * 60 * 1000
 WEEKLY_HOUR = 18
 SUNDAY = 6
 WEEKDAYS = (
@@ -104,6 +109,24 @@ def alert_note(person: Person, things: list, places: list[str], turn_passed: boo
     else:
         title = t("Possible obstruction on your walking route")
     return Notification(title, found, person.page, f"alert-{person.id}")
+
+
+def camera_moved(watch: RouteWatch) -> bool:
+    lasted = watch.last_ms - watch.problem_since_ms >= MOVED_FOR_MS
+    return watch.problem == "moved" and watch.problem_count >= MOVED_PICTURES and lasted
+
+
+def moved_time(watch: RouteWatch) -> str:
+    """Stays the same until the route could be checked again or was marked again."""
+    return f"{watch.route_version} {watch.checked_ms}"
+
+
+def moved_note(person: Person, watch: RouteWatch, where: str) -> Notification:
+    text = t("ClearPath can't check your walking route until it's updated. Tap to see it in the new picture.")
+    if where:
+        text += " " + t("Where: {place}.", place=where)
+    page = "/routes#" + urlencode({"camera": watch.camera, "route": watch.route_id, "update": 1})
+    return Notification(t("Your camera may have moved"), text, page, f"moved-{person.id}")
 
 
 def bedtime_note(
@@ -285,6 +308,7 @@ class Reminders:
         turns = Turns(self.store, watch.account_id, now)
         for person in people(self.store, watch.account_id):
             self._safely(self._alert, person, [watch], turns, now)
+            self._safely(self._moved, person, [watch], now)
 
     def run(self, seconds_left: Callable[[], float] = lambda: float("inf")) -> int:
         """Everything that is due now, for every home. How many homes were looked at."""
@@ -305,7 +329,7 @@ class Reminders:
         now = int(self.now())
         everyone = [(p, s) for p in people(self.store, account_id) if (s := self.store.get_notify(account_id, p.id))]
         turns = Turns(self.store, account_id, now)
-        if not turns.hours and not any(s.alerts or s.bedtime or s.weekly for _, s in everyone):
+        if not turns.hours and not any(s.alerts or s.bedtime or s.weekly or s.moved for _, s in everyone):
             return
         watches: list[tuple[WalkingRoute, RouteWatch | None]] = []
         for route in self.store.list_routes(account_id):
@@ -318,6 +342,7 @@ class Reminders:
                 tell_family(self.store, self.emails, self.base_url, watch, now)
         for person, _ in everyone:
             self._safely(self._alert, person, recent, turns, now)
+            self._safely(self._moved, person, recent, now)
             self._safely(self._bedtime, person, watches, now)
             self._safely(self._weekly, person, now)
 
@@ -371,6 +396,25 @@ class Reminders:
             note = alert_note(person, things, named, passed)
         claim = replace(settings, alert_sent_at=now, alerted=alerted)
         self._send(settings, claim, lambda: self._push_all(devices, note), "alert")
+
+    def _moved(self, person: Person, watches: list[RouteWatch], now: int) -> None:
+        if person.member:
+            return
+        moved = [w for w in watches if camera_moved(w)]
+        settings = self.store.get_notify(person.account_id, person.id) if moved else None
+        if not settings or not settings.moved or is_night(now, settings.zone):
+            return
+        new = [w for w in moved if settings.moved_told.get(w.key) != moved_time(w)]
+        if not new or now - settings.moved_sent_at < DAY_SECONDS:
+            return
+        devices = self._devices(person)
+        if not devices:
+            return
+        with speaking(settings.language):
+            note = moved_note(person, new[0], Places(self.store, person.account_id).where(new[0].camera, new[0].route_id))
+        told = {**settings.moved_told, new[0].key: moved_time(new[0])}
+        claim = replace(settings, moved_sent_at=now, moved_told=told)
+        self._send(settings, claim, lambda: self._push_all(devices, note), "camera moved")
 
     def _bedtime(self, person: Person, watches: list[tuple[WalkingRoute, RouteWatch | None]], now: int) -> None:
         settings = self.store.get_notify(person.account_id, person.id)

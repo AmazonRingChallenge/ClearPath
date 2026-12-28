@@ -466,3 +466,62 @@ def test_the_schedule_reaches_the_reminders(monkeypatch):
     assert handlers.worker_handler({"clearpath": "reminders"}, None) == {"homes": 7}
     monkeypatch.setattr(handlers, "_reminders", lambda: None)
     assert handlers.worker_handler({"clearpath": "reminders"}, None) == {"homes": 0}
+
+
+# ── The camera moved ───────────────────────────────────────────────────────
+
+
+def moved(world, minutes=40, pictures=3, checked=None, **changes):
+    ms = world.now * 1000
+    changes = {"problem": "moved", "problem_count": pictures, "problem_since_ms": ms - minutes * 60_000, **changes}
+    return world.watch(checked_ms=checked or ms - 2 * HOUR * 1000, **changes)
+
+
+def test_the_resident_hears_once_that_the_camera_moved(world):
+    world.phone()
+    world.member("Ana")
+    world.phone("ana", alerts=True)
+    watch = moved(world)
+    world.reminders.after_check(watch)
+    [(device, note)] = world.push.sent
+    assert device.person == RESIDENT_ID and note.title == "Your camera may have moved"
+    assert note.url == "/routes#camera=hall&route=main&update=1".replace("main", watch.route_id)
+    world.told()
+    world.at(2027, 1, 8, 10)
+    world.reminders.after_check(moved(world, checked=watch.checked_ms))
+    world.reminders.run()
+    assert world.told() == []
+    # It was put back, checked, and moved again.
+    world.reminders.after_check(moved(world, checked=watch.checked_ms + HOUR * 1000))
+    assert world.told() == [RESIDENT_ID]
+
+
+def test_the_view_must_be_different_for_a_while(world):
+    world.phone()
+    for changes in ({"minutes": 20}, {"pictures": 2}, {"problem": "night"}, {"problem": None}):
+        world.reminders.after_check(moved(world, **changes))
+    assert world.told() == []
+
+
+def test_a_moved_camera_waits_until_morning_and_can_be_turned_off(world):
+    world.phone()
+    world.at(2027, 1, 6, 23)
+    world.reminders.after_check(moved(world))
+    assert world.told() == []
+    world.at(2027, 1, 7, 8, 15)
+    world.reminders.run()
+    assert world.told() == [RESIDENT_ID]
+    world.at(2027, 1, 9, 10)
+    world.phone(moved=False)
+    world.reminders.after_check(moved(world))
+    assert world.told() == []
+
+
+def test_a_moved_camera_message_that_failed_is_tried_again(world):
+    world.phone()
+    world.push.answer = Result.FAILED
+    world.reminders.after_check(moved(world))
+    world.push.answer = Result.SENT
+    world.push.sent.clear()
+    world.reminders.run()
+    assert world.told() == [RESIDENT_ID]

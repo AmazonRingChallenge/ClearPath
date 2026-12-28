@@ -76,6 +76,12 @@ There is no password. Finishing account linking proves which Ring account the re
 
 They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The logo is `logo.svg` (house and name), `mark.svg` (house only, for the browser tab), `touch-icon.png` (phone home screen) and `logo-email.png` (emails, a slightly darker orange for their light background). The font (Figtree, SIL Open Font License) is served from here, so no page contacts another site. `effects.js` adds the light under the cursor and the bubbles on a press; pages work without it, and it stays still for people who ask their device for less motion.
 
+**Back** is at the top of every page except Home, because ClearPath opened from a phone's home screen has no back button of its own. It goes one page up (`PARENTS` in `pages.py`), wherever someone came from. A page made of several steps, such as `/routes`, points it at the step before with `setBack()`. A new page under Settings gets it by being in `SETTINGS`.
+
+**Home** leads with the answer and the camera picture it is about: the newest one, with a box around what may be in the way, or with the route drawn on it when nothing is flagged. Once the pictures are deleted it shows the approved one and says so.
+
+Show camera pictures whole: Ring puts its logo and a label on every one, and they shouldn't be cut off or covered. There are no drawn scenes; pages without a picture start with a `.headline` (icon, title, one line).
+
 **Display choices** (`display.py`) are kept in a cookie on the device. `ViewMiddleware` reads it and `render()` puts them on `<html>`, so every page follows them. Dark is the default. In new styles use the colour variables at the top of `app.css`, which both modes define. Simple view shows one status and one button on the home page and hides the menu.
 
 **Guided setup** (`setup.py`) stores nothing. A cookie says someone is in setup, `render()` then adds the bar to the pages in `SETUP_PAGES`, and opening the home page ends it.
@@ -156,6 +162,23 @@ Limits to know about:
 - A big change in light can look like something new until a clear picture in that light is approved.
 - In a quiet hallway it can take hours to get 3 pictures.
 - The name can be wrong or missing; see below.
+
+### When the camera moves
+
+A nudge is lined up by itself (`MAX_SHIFT`). After a bigger move the route isn't checked, because the drawn shape no longer fits the floor. Then:
+
+- The home and route pages say so after 2 pictures in a row. The resident gets a phone notification once it has lasted for 3 pictures over 30 minutes (`reminders.camera_moved`), once per move, at most one a day and not at night. They can turn it off under Phone and reminders.
+- **Update the route** asks `GET /api/route/new-view`, which finds the route in a new picture (`new_view.py`). The resident sees it drawn, corrects it if needed, and confirms that the floor is empty. Nothing is saved before that, because a route in the wrong place would mean watching the wrong floor.
+
+`new_view.py` pairs up spots that look alike in the approved picture and the new one, finds the camera movement that explains most of them, and moves the corners the same way. Of the last 6 pictures it uses one from the newest view that is most like the others, so usually one without a person in it. It runs in the Api Lambda with numpy, and no picture leaves the account.
+
+How far it goes, measured on simulated moves only: one real Ring picture turned by computer, and drawn hallways. It hasn't been measured with a real camera that was really moved.
+
+- Turned in place, up to 40 degrees: found in all 64 tries, unless the route itself was out of the picture.
+- Carried less than 60 cm: found in 19 of 24. 60 cm to 1 m: 10 of 19. Further: 1 of 21. Nearly always when it wasn't found there is no suggestion, and the resident marks the route by hand. Once it was somewhat off.
+- A different room: 48 tries, never a suggestion.
+
+Pictures in night vision aren't suggested for a route approved in daylight. The extra clear pictures of the old view are dropped, so the resident adds new ones.
 
 ### Names, mistakes and habits
 
