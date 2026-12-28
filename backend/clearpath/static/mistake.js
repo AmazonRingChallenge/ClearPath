@@ -11,8 +11,12 @@ export function wrong(found, done) {
   const box = element("div", { className: "wrong" });
   const show = (...parts) => box.replaceChildren(...parts);
 
+  const close = () => {
+    if (open === found.id) open = null; // someone may have opened another one meanwhile
+  };
+
   const closed = () => {
-    open = null;
+    close();
     show(button(t("This was wrong"), start, "link"));
   };
 
@@ -20,7 +24,8 @@ export function wrong(found, done) {
     for (const b of box.querySelectorAll("button")) b.disabled = true;
     try {
       const { remembered } = await send("POST", "/api/mistake", { finding: found.id, ...body });
-      open = null;
+      close();
+      box.replaceChildren(); // or the page wouldn't redraw while this is open
       await done();
       say(remembered ? `${thanks} ${UNDO}` : t("Thanks. This one is corrected."), "");
     } catch (error) {

@@ -1,11 +1,14 @@
 // What an invited person sees: possible obstructions, and who is taking care of each.
 // Someone who helps in several homes starts with a list of them.
-import { $, api, button, element, icon, say, send, sentence, stage, t, when } from "./app.js";
+import { $, api, button, element, icon, keepingFocus, say, send, sentence, stage, t, when } from "./app.js";
+import { keepChecking } from "./live.js";
 import { showOnly } from "./sections.js";
 import { obstruction, taskTag, taskText, thing } from "./tasks.js";
 
 let homes = []; // what /api/shared returned
 let home = null; // the one that is open
+let silentSince = null; // when ClearPath last answered, if that's too long ago
+let said = ""; // its last answer, to notice changes
 
 /** An address for the home that is open. */
 const at = (path, params = {}) => `${path}?${new URLSearchParams({ home: home.id, ...params })}`;
@@ -29,6 +32,7 @@ const act = (finding, action, done) => async () => {
 function findingCard(finding) {
   const { task } = finding;
   const card = element("section", { className: "card view" });
+  card.dataset.key = finding.id;
   if (home.pictures) {
     const picture = stage({
       src: at("/api/shared/picture", { finding: finding.id }),
@@ -114,7 +118,7 @@ function summary(one) {
   if (open) parts.push(open === 1 ? t("1 spot needs a look") : t("{count} spots need a look", { count: open }));
   if (others) parts.push(others === 1 ? t("1 spot is being taken care of") : t("{count} spots are being taken care of", { count: others }));
   if (parts.length) return parts.join(", ");
-  return t("Nothing flagged right now");
+  return one.up_to_date ? t("Nothing flagged right now") : t("No recent picture");
 }
 
 function homeRow(one) {
@@ -141,6 +145,7 @@ function showHomes() {
       ? t("1 of {all} homes needs a look", { all: homes.length })
       : t("{count} of {all} homes need a look", { count: waiting, all: homes.length })
     : t("Nothing needs a look right now");
+  if (silentSince) $("homes-title").textContent = t("Can't get the latest");
   $("homes-list").replaceChildren(...homes.map(homeRow));
   showOnly("homes");
 }
@@ -153,8 +158,15 @@ function openHome(id) {
 
 /** Loads everything again and stays where the person was. */
 async function refresh() {
+  const answer = await api("/api/shared");
+  said = JSON.stringify(answer);
+  silentSince = null;
+  ({ homes } = answer);
+  draw();
+}
+
+function draw() {
   const id = home?.id ?? location.hash.slice(1);
-  ({ homes } = await api("/api/shared"));
   if (homes.length === 1) openHome(homes[0].id);
   else openHome(id);
 }
@@ -163,13 +175,19 @@ function showOne() {
   const several = homes.length > 1;
   history.replaceState(null, "", several ? `#${home.id}` : "/shared");
   $("title").textContent = several ? t("{home}'s home", { home: home.home_name }) : t("Hello {name}", home);
+  // Only a recent look says that a route is clear.
+  const sure = home.up_to_date && !silentSince;
   $("whose").textContent = home.findings.length
     ? t("Something may be in the way in {home}'s home.", { home: home.home_name })
     : t("You're helping keep the walking routes in {home}'s home clear.", { home: home.home_name });
-  $("top").className = `headline ${home.findings.length ? "attention" : "clear"}`;
-  $("sign").replaceChildren(icon(home.findings.length ? "alert" : "check"));
+  $("top").className = `headline ${home.findings.length ? "attention" : sure ? "clear" : ""}`;
+  $("sign").replaceChildren(icon(home.findings.length ? "alert" : sure ? "check" : "history"));
+  $("old").hidden = sure;
+  $("old").textContent = silentSince
+    ? t("ClearPath can't be reached, so this may be out of date. It was last updated {when}.", { when: when(silentSince) })
+    : t("ClearPath hasn't had a usable picture of every route in the last day, so it can't say how things are now.");
   $("findings").replaceChildren(...home.findings.map(findingCard));
-  $("nothing").hidden = home.findings.length > 0;
+  $("nothing").hidden = home.findings.length > 0 || !sure;
   $("cleared-part").hidden = !home.cleared.length;
   $("cleared").replaceChildren(
     ...home.cleared.map((c) => element(
@@ -200,7 +218,35 @@ $("leave").onclick = async () => {
     say(error.message);
   }
 };
+
+/** Redraws what is on the page, and leaves the person where they were. */
+function drawQuietly() {
+  const [top, text, kind] = [window.scrollY, $("message").textContent, $("message").className];
+  keepingFocus($("main"), draw);
+  window.scrollTo(0, top);
+  if (text) {
+    say(text);
+    $("message").className = kind;
+  }
+}
+
+const typing = () => $("alerts").contains(document.activeElement);
+
 refresh().catch((error) => {
   $("loading").hidden = true;
   say(error.message);
 });
+keepChecking(
+  async () => {
+    const answer = await api("/api/shared");
+    if (typing() || JSON.stringify(answer) === said) return;
+    said = JSON.stringify(answer);
+    ({ homes } = answer);
+    drawQuietly();
+  },
+  (since) => {
+    if (since === silentSince || !homes.length || typing()) return;
+    silentSince = since;
+    drawQuietly();
+  },
+);

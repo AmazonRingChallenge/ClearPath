@@ -22,18 +22,29 @@ export function t(text, values) {
 /** "Hallway, Kitchen and Porch" */
 export const listed = (names) => new Intl.ListFormat(locale, { type: "conjunction" }).format(names);
 
+const PATIENCE = 30_000; // a little longer than the server may take
+
+/** Errors have a text for the person. `unreachable` says that no answer came, so what was sent may still have been saved. */
 export async function api(path, options) {
-  let res;
+  // Without a limit, a connection that dies quietly leaves the page waiting forever.
+  const giveUp = new AbortController();
+  const timer = setTimeout(() => giveUp.abort(), PATIENCE);
+  let res, body;
   try {
-    res = await fetch(path, options);
+    res = await fetch(path, { ...options, signal: giveUp.signal });
+    if (res.status === 401) {
+      location.reload(); // shows how to sign in
+      return new Promise(() => {});
+    }
+    body = await res.json().catch((error) => {
+      if (error.name === "AbortError" || error instanceof TypeError) throw error; // cut off half way
+      return {};
+    });
   } catch {
-    throw new Error(t("ClearPath can't be reached. Check your internet connection and try again."));
+    throw Object.assign(new Error(t("ClearPath can't be reached. Check your internet connection and try again.")), { unreachable: true });
+  } finally {
+    clearTimeout(timer);
   }
-  if (res.status === 401) {
-    location.reload(); // shows how to sign in
-    return new Promise(() => {});
-  }
-  const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(typeof body.detail === "string" ? body.detail : t("Something went wrong. Please try again."));
   }
@@ -91,6 +102,23 @@ export function setBack(goBack = null) {
     event.preventDefault();
     goBack();
   });
+}
+
+/** Draws part of a page again without losing the place of someone who uses a keyboard or a screen reader. */
+export function keepingFocus(root, change) {
+  const at = document.activeElement;
+  if (!root.contains(at)) return change();
+  // The same button in the same card (data-key), since the button itself is about to be replaced.
+  const name = (el) => [el.closest("[data-key]")?.dataset.key, el.tagName, el.getAttribute("aria-label") ?? el.textContent].join("|");
+  const wanted = name(at);
+  const key = at.closest("[data-key]")?.dataset.key;
+  change();
+  const all = [...root.querySelectorAll("a, button, input, select, summary")];
+  const next = all.find((el) => name(el) === wanted) ?? all.find((el) => key && el.closest("[data-key]")?.dataset.key === key);
+  if (next) return next.focus({ preventScroll: true });
+  const title = root.querySelector("h1") ?? root;
+  title.tabIndex = -1;
+  title.focus({ preventScroll: true });
 }
 
 /** Changes the page with a soft fade, where the browser can. */

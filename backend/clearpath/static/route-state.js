@@ -12,8 +12,19 @@ const PROBLEMS = {
     title: t("The light is too different to check"),
     text: t("The newest picture was taken in different light, such as night vision. Add a clear picture taken in that light and ClearPath can check then too."),
   },
+  missing: {
+    title: t("Your clear picture is missing"),
+    text: t("ClearPath has nothing to compare new pictures with, so the route isn't being checked. Choose a new clear picture for it."),
+  },
   dark: { title: t("It was too dark to check"), text: t("ClearPath will try again with the next picture.") },
 };
+
+/** What to show when ClearPath hasn't answered since `since`. An old "clear" must not look like a new one. */
+export function outOfTouch(state, since) {
+  const text = t("ClearPath can't be reached, so this may be out of date. It was last updated {when}.", { when: when(since) });
+  if (state.kind !== "clear" && state.kind !== "waiting") return { ...state, text: `${state.text} ${text}`.trim() };
+  return { kind: "waiting", title: t("Can't get the latest"), text };
+}
 
 /** kind: "setup", "waiting", "attention", "problem" or "clear". Never says more than the pictures show. */
 export function routeState(camera) {
@@ -44,6 +55,13 @@ export function routeState(camera) {
     return { kind: "attention", title, text: checked, problem };
   }
   if (problem) return { kind: "problem", moved: status.problem === "moved", title: problem.title, text: `${problem.text} ${checked}` };
+  if (status.behind) {
+    return {
+      kind: "waiting",
+      title: t("Not checked yet"),
+      text: `${t("There are newer pictures that ClearPath couldn't check so far. It keeps trying.")} ${checked}`.trim(),
+    };
+  }
   if (!status.checked_ms) return { kind: "waiting", title: t("Ready and waiting"), text: t("No picture has been checked yet.") };
   if (Date.now() - status.checked_ms > DAY) {
     return {

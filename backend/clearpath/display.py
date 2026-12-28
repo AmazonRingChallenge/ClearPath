@@ -11,7 +11,6 @@ are only about looks, so they're in a cookie on the device and never on the serv
 the cookie because Safari deletes the ones that scripts set after 7 days.
 """
 
-import html
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response

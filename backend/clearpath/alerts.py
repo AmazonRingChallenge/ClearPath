@@ -2,8 +2,12 @@
 
 This runs after every checked picture and looks at what is on the route now, not only at
 what just changed. So something found while alerts are on hold is still reported once the
-wait is over, if it's still there, and a failed email is tried again with the next picture.
-Each thing is reported once.
+wait is over, if it's still there. A failed email is tried again by the next picture or the timer
+in reminders.py, whichever comes first.
+
+Messages to one person go one at a time (`sending`): look at what they were told, send, and then
+write down that it was sent. Being cut off just after sending means one email twice, which is better
+than writing it down first and never sending the only warning.
 
 Ring's design guide allows one routine email a day at most, so that is the most we offer.
 
@@ -19,13 +23,16 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from urllib.parse import urlencode
 
+from . import metrics
 from .emails import Email, EmailSender, compose
 from .family import pack
 from .i18n import language_of, later, speaking, t
+from .locks import held, sending_to
 from .places import Places
 from .sessions import join_token
 from .store import RESIDENT_ID, AlertSettings, Member, RouteWatch, Store, WatchedThing
@@ -37,6 +44,18 @@ log = logging.getLogger(__name__)
 DAY_SECONDS = 24 * 60 * 60
 # What the resident can choose, besides off.
 FREQUENCIES = {1: later("At most one email a day"), 7: later("At most one email a week")}
+
+
+# Longer than an email or a notification to all of someone's devices can take.
+SEND_LEASE_SECONDS = 120
+SEND_WAIT_SECONDS = 10
+
+
+@contextmanager
+def sending(store: Store, account_id: str, person: str) -> Iterator[None]:
+    """Only one message to a person at a time, so that two can't both be today's."""
+    with held(store, account_id, sending_to(person), seconds=SEND_LEASE_SECONDS, wait=SEND_WAIT_SECONDS):
+        yield
 
 
 def email_link(base_url: str, path: str, settings: AlertSettings) -> str:
@@ -146,35 +165,47 @@ def family_email(
     )
 
 
+def _tell_member(store: Store, emails: EmailSender, base_url: str, member_id: str, watch: RouteWatch, now: int) -> bool:
+    ids = {"account_id": watch.account_id, "member": member_id}
+    # Read again now that nothing else is being sent to them.
+    member = store.get_member(watch.account_id, member_id)
+    if member is None or not wants_email(member) or watch.camera not in member.cameras:
+        return False
+    if now - member.alert_sent_at < member.alert_days * DAY_SECONDS:
+        return False
+    if weekly_email_today(store, watch.account_id, member_id, now):
+        return False
+    turns = Turns(store, watch.account_id, now)
+    things = [t for t in news(watch, member.alerted.get(watch.key, 0)) if turns.reached(member, watch, t)]
+    if not things:
+        return False
+    with speaking(language_of(store, watch.account_id, member_id)):
+        where = Places(store, watch.account_id).where(watch.camera, watch.route_id)
+        email = family_email(member, things, base_url, where, turns.passed_on(member, [watch]))
+    if not emails.send(email):
+        metrics.count("AlertsNotSent")
+        return False
+    alerted = {**member.alerted, watch.key: max(t.flagged_ms for t in things)}
+    store.update_member(watch.account_id, member_id, alert_sent_at=now, alerted=alerted)
+    log.info("family alert sent", extra=ids)
+    return True
+
+
 def tell_family(store: Store, emails: EmailSender, base_url: str, watch: RouteWatch, now: int) -> int:
     """Email each invited person who asked for it and may see this camera. How many were sent.
     Everyone has their own limit and their own record of what they were told. Someone whose turn
     hasn't come (turns.py) hears later, from the timer in reminders.py."""
     sent = 0
-    turns = Turns(store, watch.account_id, now)
-    places = Places(store, watch.account_id)
     for member in store.list_members(watch.account_id):
-        if not wants_email(member) or watch.camera not in member.cameras:
+        if not wants_email(member) or watch.camera not in member.cameras or not news(watch, member.alerted.get(watch.key, 0)):
             continue
-        things = [t for t in news(watch, member.alerted.get(watch.key, 0)) if turns.reached(member, watch, t)]
-        if not things or now - member.alert_sent_at < member.alert_days * DAY_SECONDS:
-            continue
-        if weekly_email_today(store, watch.account_id, member.member_id, now):
-            continue
-        ids = {"account_id": watch.account_id, "member": member.member_id}
-        alerted = {**member.alerted, watch.key: max(t.flagged_ms for t in things)}
-        # Saved before sending, so two pictures handled at the same time can't both send.
-        if not store.claim_family_alert(member, now, alerted):
-            continue
-        with speaking(language_of(store, watch.account_id, member.member_id)):
-            where = places.where(watch.camera, watch.route_id)
-            email = family_email(member, things, base_url, where, turns.passed_on(member, [watch]))
-        if emails.send(email):
-            sent += 1
-            log.info("family alert sent", extra=ids)
-        else:
-            # Put it back, so the next picture tries again.
-            store.claim_family_alert(replace(member, alert_sent_at=now), member.alert_sent_at, member.alerted)
+        try:
+            with sending(store, watch.account_id, member.member_id):
+                sent += _tell_member(store, emails, base_url, member.member_id, watch, now)
+        except Exception:
+            # One person's trouble shouldn't cost the others their email.
+            metrics.count("AlertsNotSent")
+            log.exception("family alert failed", extra={"account_id": watch.account_id, "member": member.member_id})
     return sent
 
 
@@ -189,57 +220,50 @@ class ObstructionAlerts:
 
     def after_check(self, watch: RouteWatch) -> bool:
         """Tell whoever should hear about it. Whether an email went to the resident."""
-        sent = self._tell_resident(watch)
         try:
+            return self._tell_resident(watch)
+        finally:
             # Family alerts are their own choice, so they don't depend on the resident's.
             tell_family(self.store, self.emails, self.base_url, watch, int(self.now()))
-        except Exception:
-            log.exception("family alerts failed", extra={"account_id": watch.account_id})
-        return sent
 
     def _tell_resident(self, watch: RouteWatch) -> bool:
         """Send an alert if there is something new to say and it isn't too soon. Whether one was sent."""
         ids = {"account_id": watch.account_id, "camera": watch.camera}
         now = int(self.now())
-        for _ in range(5):
-            before = self.store.get_alerts(watch.account_id)
-            if before is None or not before.enabled or not before.email:
+        settings = self.store.get_alerts(watch.account_id)
+        if settings is None or not news(watch, settings.alerted.get(watch.key, 0)):
+            return False
+        with sending(self.store, watch.account_id, RESIDENT_ID):
+            # Read again now that nothing else is being sent to them.
+            settings = self.store.get_alerts(watch.account_id)
+            if settings is None or not settings.enabled or not settings.email:
                 return False
-            told = before.alerted.get(watch.key, 0)
             # Only things the newest picture shows, so the email is true when it's sent.
-            things = news(watch, told)
+            things = news(watch, settings.alerted.get(watch.key, 0))
             if not things:
                 return False
-            if now - before.last_sent_at < before.every_days * DAY_SECONDS:
+            if now - settings.last_sent_at < settings.every_days * DAY_SECONDS:
                 log.info("alert on hold: too soon after the last one", extra=ids)
                 return False
             if weekly_email_today(self.store, watch.account_id, RESIDENT_ID, now):
                 log.info("alert on hold: the weekly summary was today's email", extra=ids)
                 return False
-            newest = max(t.flagged_ms for t in things)
-            claim = replace(before, last_sent_at=now, alerted={**before.alerted, watch.key: newest})
-            # Saved before sending, so two pictures handled at the same time can't both send.
-            if self.store.put_alerts(claim):
-                break
-        else:
-            log.warning("alert not sent: the settings kept changing", extra=ids)
-            return False
+            with speaking(language_of(self.store, watch.account_id, RESIDENT_ID)):
+                where = Places(self.store, watch.account_id).where(watch.camera, watch.route_id)
+                email = obstruction_email(settings, things, self.base_url, where)
+            if not self.emails.send(email):
+                metrics.count("AlertsNotSent")
+                return False
+            self._remember(watch, max(t.flagged_ms for t in things), now)
+        log.info("alert sent", extra={**ids, "things": len(things)})
+        return True
 
-        with speaking(language_of(self.store, watch.account_id, RESIDENT_ID)):
-            where = Places(self.store, watch.account_id).where(watch.camera, watch.route_id)
-            email = obstruction_email(claim, things, self.base_url, where)
-        if self.emails.send(email):
-            log.info("alert sent", extra={**ids, "things": len(things)})
-            return True
-        self._undo(before, claim, watch.key)
-        return False
-
-    def _undo(self, before: AlertSettings, claim: AlertSettings, route_key: str) -> None:
-        """The email wasn't accepted. Put the claim back so the next picture tries again."""
-        for _ in range(5):
-            current = self.store.get_alerts(before.account_id)
-            if current is None or current.last_sent_at != claim.last_sent_at:
+    def _remember(self, watch: RouteWatch, newest: int, now: int) -> None:
+        for _ in range(10):  # the resident may be changing their settings at the same moment
+            settings = self.store.get_alerts(watch.account_id)
+            if settings is None:
                 return
-            alerted = {**current.alerted, route_key: before.alerted.get(route_key, 0)}
-            if self.store.put_alerts(replace(current, last_sent_at=before.last_sent_at, alerted=alerted)):
+            alerted = {**settings.alerted, watch.key: newest}
+            if self.store.put_alerts(replace(settings, last_sent_at=now, alerted=alerted)):
                 return
+        log.error("sent, but not remembered: it may be sent again", extra={"account_id": watch.account_id})

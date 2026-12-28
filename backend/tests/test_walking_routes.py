@@ -10,6 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 from moto import mock_aws
 
+from helpers import press, remove
+
 from clearpath import handlers
 from clearpath.app import Deps, create_app
 from clearpath.capture import ImageCapture
@@ -45,7 +47,7 @@ class Home:
         self.store.put_pending(TokenRecord(account, "at", "rt", int(time.time()) + 9999, 0, "j***e@example.com"))
         t = str(int(time.time() * 1000))
         nonce = compute_nonce(t, account, CREDS.hmac_signing_key)
-        res = browser.post("/ring/link", data={"nonce": nonce, "time": t})
+        res = press(browser, "/ring/link", {"nonce": nonce, "time": t})
         assert res.status_code == 200 and "j***e@example.com" in res.text
         return browser
 
@@ -79,7 +81,7 @@ def test_linking_signs_in_with_a_locked_down_cookie(home):
 def test_a_failed_link_does_not_sign_in(home):
     browser = home.browser()
     t = str(int(time.time() * 1000))
-    assert browser.post("/ring/link", data={"nonce": "wrong", "time": t}).status_code == 404
+    assert press(browser, "/ring/link", {"nonce": "wrong", "time": t}).status_code == 404
     assert COOKIE not in browser.cookies
 
 
@@ -124,6 +126,7 @@ def test_choose_a_picture_and_save_a_route(home):
                 "name": "Camera 1",
                 "named": False,
                 "off": False,
+                "chosen": False,
                 "pictures": [3000, 2000, 1000],
                 "routes": [],
                 "can_add_route": True,
@@ -137,7 +140,12 @@ def test_choose_a_picture_and_save_a_route(home):
     assert save(jane, 2000).status_code == 200
     [camera] = jane.get("/api/cameras").json()["cameras"]
     drawn = {"id": "1", "name": "Walking route", "taken_ms": 2000, "points": ROUTE, "also_clear": [], "status": None}
-    assert camera["routes"] == [{**drawn, "where": ""}]
+    version = camera["routes"][0].pop("version")
+    assert camera["routes"] == [{**drawn, "where": ""}] and camera["chosen"]
+    # Another window still shows the old route.
+    assert save(jane, 1000, version=version).status_code == 200
+    late = save(jane, 3000, version=version)
+    assert late.status_code == 409 and "another window" in late.json()["detail"]
 
 
 def test_approved_picture_outlives_the_original_and_is_replaced(home):
@@ -207,6 +215,7 @@ def test_shows_what_was_found_until_the_route_changes(home):
         return jane.get("/api/cameras").json()["cameras"][0]["routes"][0]["status"]
 
     assert status() == {
+        "behind": False,
         "checked_ms": 5000,
         "problem": None,
         "obstructions": [{"id": "5000-bf61ec4a", "box": [0.4, 0.5, 0.6, 0.7], "first_ms": 2000, "seen_ms": 5000, "sightings": 3, "name": None, "phrase": None}],
@@ -293,7 +302,7 @@ def test_on_aws_through_the_lambda_handler(monkeypatch, caplog):
     for name in ("RING_CLIENT_ID", "RING_CLIENT_SECRET", "RING_HMAC_SIGNING_KEY"):
         monkeypatch.setenv(name, "x")
     monkeypatch.delenv("RING_SECRET_ARN", raising=False)
-    cached = (handlers._store, handlers._ring, handlers._images, handlers._api, handlers.load_ring_credentials)
+    cached = (handlers._store, handlers._ring, handlers._images, handlers._queue, handlers._api, handlers.load_ring_credentials)
     for f in cached:
         f.cache_clear()
     s3 = boto3.client("s3")
@@ -362,7 +371,7 @@ def test_on_aws_through_the_lambda_handler(monkeypatch, caplog):
         old = store.put_route(WalkingRoute("jane", CAMERA, 2000, [(0.5, 0.5)], 1))
         assert old.taken_ms == 1000 and old.points[0] == (0.4, 0.5)
 
-        store.delete_account("jane")
+        remove(store, "jane")
         images.delete_account("jane")
         assert s3.list_objects_v2(Bucket="images-test")["KeyCount"] == 0
         assert store.list_routes("jane") == [] and call("GET", "/routes")["statusCode"] == 401

@@ -1,13 +1,16 @@
 import json
 import time
+from dataclasses import replace
 
 import boto3
 import httpx
 import pytest
 from moto import mock_aws
 
+from helpers import remove
+
 from clearpath.crypto import compute_nonce, mask_email, verify_webhook_signature
-from clearpath.ring_client import API_BASE_URL, OAUTH_TOKEN_URL, RelinkRequired, RingAuth, RingClient
+from clearpath.ring_client import RelinkRequired, RingAuth, RingClient
 from clearpath.store import DynamoStore, MemoryStore, TokenRecord
 from clearpath.tokens import get_valid_auth
 
@@ -123,24 +126,30 @@ def test_dynamo_store_end_to_end(monkeypatch):
 
     store.put_pending(rec)
     assert [r.account_id for r in store.list_pending()] == [ACCOUNT]
-    assert store.promote_pending(ACCOUNT) == rec
+    store.note_completed(ACCOUNT, "2027-01-01")
+    assert store.list_pending()[0].completed
+    linked = store.promote_pending(ACCOUNT)
+    assert linked == replace(rec, installed_at=linked.installed_at, consent="2027-01-01") and linked.installed_at > 0
     assert store.promote_pending(ACCOUNT) is None
-    assert store.get_linked(ACCOUNT) == rec and store.list_pending() == []
+    assert store.get_linked(ACCOUNT) == linked and store.list_pending() == []
     assert [r.account_id for r in store.list_linked()] == [ACCOUNT]
 
     newer = TokenRecord(ACCOUNT, "at2", "rt2", 456, 2)
     assert not store.replace_linked(newer, expected_refresh_token="wrong")
     assert store.replace_linked(newer, expected_refresh_token="rt")
 
-    owner = store.acquire_refresh_lock(ACCOUNT, 10)
-    assert owner and store.acquire_refresh_lock(ACCOUNT, 10) is None
-    store.release_refresh_lock(ACCOUNT, owner)
-    assert store.acquire_refresh_lock(ACCOUNT, 10)
+    owner = store.acquire_lock(ACCOUNT, "EDIT_LOCK", 10)
+    assert owner and store.acquire_lock(ACCOUNT, "EDIT_LOCK", 10) is None
+    assert store.acquire_lock(ACCOUNT, "REFRESH_LOCK", 10)  # another lock
+    store.release_lock(ACCOUNT, "EDIT_LOCK", "someone else")
+    assert store.acquire_lock(ACCOUNT, "EDIT_LOCK", 10) is None
+    store.release_lock(ACCOUNT, "EDIT_LOCK", owner)
+    assert store.acquire_lock(ACCOUNT, "EDIT_LOCK", 10)
 
-    assert store.mark_webhook_seen("r1") and not store.mark_webhook_seen("r1")
-    store.unmark_webhook_seen("r1")
-    assert store.mark_webhook_seen("r1")
+    assert not store.was_webhook_seen("r1")
+    store.mark_webhook_seen("r1")
+    assert store.was_webhook_seen("r1") and not store.was_webhook_seen("r2")
 
-    store.delete_account(ACCOUNT)
+    remove(store, ACCOUNT)
     assert store.get_linked(ACCOUNT) is None
     assert table.query(KeyConditionExpression=boto3.dynamodb.conditions.Key("PK").eq(f"ACCOUNT#{ACCOUNT}"))["Items"] == []

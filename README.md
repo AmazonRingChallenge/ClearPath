@@ -10,10 +10,13 @@ ClearPath monitors the environment, not the person. It does not use facial recog
 |---|---|
 | `backend/clearpath/` | FastAPI service: Ring account linking, token exchange, signed webhooks, token refresh, image capture, the resident's pages, obstruction detection |
 | `backend/tests/` | pytest suite (Ring is mocked; DynamoDB is mocked with moto) |
-| `infra/` | AWS CDK (Python): HTTP API, Lambdas, DynamoDB, SQS, Secrets Manager, daily refresh |
+| `infra/` | AWS CDK (Python): HTTP API, Lambdas, DynamoDB, SQS, Secrets Manager, daily refresh, alarms |
+| `docs/` | `PROGRESS.md`: where things stand. `OPERATIONS.md`: alarms, releasing, going back, restoring a backup |
 | `scripts/ring_images.py` | Lists devices and saves the latest image from each camera |
 | `scripts/words.py` | Lists texts a language is missing, or starts a new language |
-| `scripts/build_lambda.sh` | Builds the Lambda bundle into `backend/dist` (no Docker) |
+| `scripts/build_lambda.sh`, `scripts/zip_bundle.py` | Build the Lambda bundle into `backend/dist` (no Docker), and zip it |
+| `scripts/lock.sh` | Writes the exact versions and checksums of everything we use |
+| `scripts/replay_deletions.py` | Deletes accounts again after a backup was restored |
 
 ## Architecture
 
@@ -22,7 +25,8 @@ Ring ──HTTPS──> API Gateway (HTTP API) ──> Api Lambda (FastAPI)
                                              ├─ DynamoDB: tokens, sign-ins, walking routes, what is new on them, 30 days of history, webhook de-dupe, refresh locks
                                              ├─ S3 (read pictures, keep approved ones)
                                              └─ SQS events ──> Worker Lambda ──> S3 (camera images, 7 days)
-EventBridge (daily) ──> Refresh Lambda (keeps refresh tokens from expiring)
+EventBridge (daily) ──> Refresh Lambda ──> SQS: one message per account ──> Worker Lambda renews its tokens
+EventBridge (15 min) ──> Worker Lambda ──> SQS: one message per account ──> reminders for that home
 Secrets Manager: clearpath/<stage>/ring  {client_id, client_secret, hmac_signing_key}
 ```
 
@@ -41,21 +45,25 @@ The token exchange and webhook URLs also answer `GET` with 200, because the port
 
 1. **Token exchange** (`POST /oauth/token`): Ring posts a single-use code that lasts about 60 seconds. We exchange it, call `GET /v1/users/me` for the account id, and store the tokens as *pending* (15 minute TTL). We only answer 200 once they're stored. Only a masked email (`j***e@example.com`) is kept, as the label Ring shows the resident.
 2. **Account link** (`GET /ring/link?nonce&time`): Ring sends the resident here. We check that `time` is under 10 minutes old and show a consent page. Nothing is linked until they press **Connect** (affirmative opt-in).
-3. **Confirm** (`POST /ring/link`): we match the HMAC nonce (`Base64URL(HMAC-SHA256(key, "<time>:<account_id>"))`) to a pending token, then `POST` and `PATCH` `/v1/accounts/me/app-integrations` to finish the link, and only then promote the token to *linked*. If Ring fails, the pending token stays so the resident can retry.
+3. **Confirm** (`POST /ring/link`): the form has to come from our own page in the same browser (`forms.py`). We match the HMAC nonce (`Base64URL(HMAC-SHA256(key, "<time>:<account_id>"))`) to a pending token, then `POST` and `PATCH` `/v1/accounts/me/app-integrations` to finish the link, and only then promote the token to *linked*. If Ring fails, the pending token stays so the resident can retry. If only our side failed, the retry doesn't tell Ring a second time.
 
 ### Tokens
 
-Access tokens last about 4 hours, refresh tokens about 30 days, and **refresh tokens rotate**. `tokens.get_valid_auth` refreshes 5 minutes before expiry under a per-account DynamoDB lock, and saves the new pair with a conditional write so a stale pair never overwrites a newer one. The daily Refresh Lambda keeps accounts linked even if nobody uses them for weeks. A rejected refresh token raises `RelinkRequired`.
+Access tokens last about 4 hours, refresh tokens about 30 days, and **refresh tokens rotate**. `tokens.get_valid_auth` refreshes 5 minutes before expiry under a per-account DynamoDB lock, and saves the new pair with a conditional write so a stale pair never overwrites a newer one. The daily refresh keeps accounts linked even if nobody uses them for weeks. A rejected refresh token raises `RelinkRequired`.
 
 ### Webhooks
 
-`POST /webhooks/ring` verifies `X-Signature` (HMAC-SHA256 over the raw body bytes, constant-time compare), de-duplicates on `meta.request_id` with a conditional write, puts the event on SQS and answers 200. If enqueueing fails it clears the de-dupe marker and answers 503 so Ring retries. The worker handles `app_integration_removed` by deleting everything stored for that account (see Account deletion). `motion_detected` starts image capture (below).
+`POST /webhooks/ring` verifies `X-Signature` (HMAC-SHA256 over the raw body bytes, constant-time compare), checks that the event looks as expected (`envelope.py`), puts it on SQS, only then marks its `meta.request_id` as seen, and answers 200. If enqueueing fails it answers 503 so Ring retries. If it's cut off in between, the event is on the queue twice, so everything the worker does can be done twice without harm. The worker handles `app_integration_removed` by deleting everything stored for that account (see Account deletion). `motion_detected` starts image capture (below).
 
 ### Image capture
 
-After `motion_detected`, the worker asks Ring for the latest image since the motion started (`capture.py`). Ring can't take a picture on demand, and an image may not be ready yet, so the worker waits and asks again (3, 7 and 15 seconds), then leaves the event on the queue. SQS brings it back about 3 minutes later, up to 4 deliveries in all, after which the worker logs that there was no image and moves on.
+**Only cameras the resident chose** (`cameras.py`): one with a walking route on it, or one they pressed "Use this camera" for in the last 7 days, so there are pictures to mark a route on. Motion on any other camera only puts it in the list on `/routes`. The choice is checked before a picture is fetched and again after it's saved.
+
+After `motion_detected`, the worker asks Ring for the latest image since the motion started (`capture.py`). Ring can't take a picture on demand, and an image may not be ready yet, so the worker waits and asks again (3, 7 and 15 seconds), then puts the event back on the queue for 3 minutes, up to 4 tries in all, after which the worker logs that there was no image and moves on.
 
 Images are saved to the private bucket named by `CLEARPATH_IMAGES_BUCKET`, as `images/<account>/<device>/<time taken in ms>.jpg`. A lifecycle rule on the `images/` prefix deletes them after 7 days, and removing ClearPath in the Ring app deletes them straight away. Without the variable, the worker still fetches the image and logs its size and age, but saves nothing. End-to-end encrypted cameras return content that can't be read; it's logged and skipped.
+
+If comparing the picture with the route fails, only that is tried again, from the saved picture. Meanwhile the app says "Not checked yet", never "clear".
 
 ### Sign-in
 
@@ -72,6 +80,7 @@ There is no password. Finishing account linking proves which Ring account the re
 | `/learned` | What ClearPath learned from "This was wrong", and how to undo it |
 | `/settings` | Links to the other settings pages, the account, signing out |
 | `/display` | Language, text size, light or dark, simple view. No sign-in needed |
+| `/privacy`, `/terms`, `/support` | The texts Ring asks for (`legal.py`). They are drafts until `CLEARPATH_POLICY_DATE` is set |
 | `/install` | How to add ClearPath to a phone's home screen. No sign-in needed |
 
 They share one look. `pages.py` has the page shell, the navigation and the list on the Settings page; its docstring says how to add a page. What goes inside each page is in `templates/`, and the styles, icons and shared script (`app.js`) are in `static/`. The logo is `logo.svg` (house and name), `mark.svg` (house only, for the browser tab), `touch-icon.png` (phone home screen) and `logo-email.png` (emails, a slightly darker orange for their light background). The font (Figtree, SIL Open Font License) is served from here, so no page contacts another site. `effects.js` adds the light under the cursor and the bubbles on a press; pages work without it, and it stays still for people who ask their device for less motion.
@@ -86,7 +95,7 @@ Show camera pictures whole: Ring puts its logo and a label on every one, and the
 
 **Guided setup** (`setup.py`) stores nothing. A cookie says someone is in setup, `render()` then adds the bar to the pages in `SETUP_PAGES`, and opening the home page ends it.
 
-**Live updates**: while the home page is on screen, `live.js` asks `/api/changes` every 20 seconds (every minute after 10 minutes) and reloads the data when the answer differs.
+**Live updates**: while the home page is on screen, `live.js` asks `/api/changes` every 20 seconds (every minute after 10 minutes) and reloads the data when the answer differs, unless someone is typing. After 2.5 minutes without an answer a "clear" becomes "Can't get the latest". `sw.js` keeps one page without any personal data for when there is no connection.
 
 **Days clear** counts calendar days since the last finding ended, or since the first route was saved (`first_saved_at`). A finding the resident dismissed doesn't count. It shows only while the newest check is clear. A green dot in the calendar means nothing was flagged that day, not that a picture was checked.
 
@@ -115,7 +124,7 @@ A text with no translation shows in English. `tests/test_languages.py` fails whe
 Ring doesn't let shared users connect apps, so people the resident invites sign in without Ring (`family.py`, `family_pages.py`).
 
 1. On `/family` the resident types a name, chooses the cameras (when there is more than one) and whether the person sees pictures, and gets a link. If email is set up and they typed an address, ClearPath also emails it, up to 20 a day per account.
-2. The link works once, within 7 days. Its secret comes after the `#`, which browsers don't send, so it isn't in server logs and a link preview can't use it up. The person presses **Join** and that browser stays signed in for 90 days from the last visit.
+2. The link works once, within 7 days. If the answer to **Join** gets lost, the same browser tab can ask again for a few minutes. Its secret comes after the `#`, which browsers don't send, so it isn't in server logs and a link preview can't use it up. The person presses **Join** and that browser stays signed in for 90 days from the last visit.
 3. Another device needs another link from the resident. Making a new link stops the previous unused one.
 
 What keeps the two kinds of sign-in apart:
@@ -229,6 +238,12 @@ In the SES sandbox, only addresses verified in the SES console can receive email
 
 **The timer.** An EventBridge schedule runs the Worker Lambda every 15 minutes with this exact input: `{"clearpath": "reminders"}`. Without it, alerts still go out when a picture is checked, but there is no bedtime check, weekly summary or next turn, and an alert found at night waits for the next picture. `CLEARPATH_BASE_URL` must be set on the Api and Worker Lambdas; without it, notifications are off.
 
+### Limits and logs
+
+Pages without a sign-in, code entry and "Update the route" are limited per network address or account (`limits.py`). The table counts, and keeps only a keyed hash of the address. Ring's events have no limit, because Ring doesn't send one again after a refusal. Requests that are larger than any of ours (64 KB, or 200 KB for Ring's events) are refused.
+
+Logs never hold addresses, keys or picture links: `logs.py` goes over everything that is logged, including errors from libraries. `metrics.py` counts what the alarms in `infra/` watch.
+
 ### Account deletion
 
 Ring requires deletion inside the app that covers every copy, a confirmation for the user, and an audit log of requests ([content policy 4.1.3](https://developer.amazon.com/docs/ring/content-policy.html)). There are two ways in, and both run `deletion.py`:
@@ -240,7 +255,8 @@ What happens, in order: the tokens are deleted, then every picture under `images
 
 - **The resident still has to remove ClearPath in Ring.** With one-way account linking, Ring answers 403 when an app tries to remove itself. We ask Ring to pause the connection, and the confirmation page links to the resident's apps in Ring.
 - **Audit log**: `DELETION#<reference>` items in the table, kept for 2 years, with the dates, where the request came from, and a SHA-256 hash of the account id. To check whether an account was deleted, hash its id and look for it.
-- **Backups**: production keeps 7 days of point-in-time recovery, so deleted data is gone from backups after a week. After restoring a backup, delete every account whose hash is in the audit log again. Never turn on versioning for the images bucket: deleted pictures would stay as old versions.
+- **Connecting again**: a removal only deletes what is older than itself. Every item has `saved_at` and every connection `installed_at`, so an event that arrives late can't delete a newer connection.
+- **Backups**: production keeps 7 days of point-in-time recovery, so deleted data is gone from backups after a week. The proof of each deletion is also in the bucket under `deletions/`, so after restoring a backup `scripts/replay_deletions.py` can delete those accounts again. Never turn on versioning for the images bucket: deleted pictures would stay as old versions.
 - **Logs and failed events** mention account and device ids. Keep every Lambda log group at 30 days or less (the CDK stack does; groups made by the console never expire). The dead-letter queue keeps events for 14 days.
 
 ## Local development
@@ -248,8 +264,10 @@ What happens, in order: the tokens are deleted, then every picture under `images
 ```bash
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e '.[dev]'
-pytest -q
+pip install --require-hashes -r requirements-dev.txt
+pip install --no-deps -e .
+pytest -q -n auto
+ruff check --config pyproject.toml . ../infra ../scripts
 ```
 
 Run the API with in-memory storage (pages and webhooks only; Ring can't call back to localhost):
@@ -278,8 +296,9 @@ source .venv/bin/activate        # Windows Git Bash: source .venv/Scripts/activa
 pip install -r infra/requirements.txt
 scripts/build_lambda.sh
 cd infra
-npx aws-cdk@2 bootstrap         # once per account and region
-npx aws-cdk@2 deploy            # stack ClearPath-staging, us-east-1 by default
+npm ci
+npx cdk bootstrap               # once per account and region
+npx cdk deploy -c alarmEmail=you@example.com   # stack ClearPath-staging, us-east-1 by default
 ```
 
 Then store the Ring credentials in the secret the stack created (never in the repo):
@@ -291,7 +310,11 @@ aws secretsmanager put-secret-value --secret-id clearpath/staging/ring \
 
 Copy the four URL outputs into the Ring Developer Portal's **Account linking** form (and the webhook URL into its webhook field), add your Ring account as a test user, and connect ClearPath from the Ring app.
 
-Use `-c stage=prod` for a production stack. In prod the table is retained on delete and point-in-time recovery is on.
+Use `-c stage=prod` for a production stack. In prod the table can't be deleted by accident and point-in-time recovery is on. It also needs `baseUrl`, `emailFrom`, `alarmEmail`, `supportEmail`, `operator` and `policyDate`, each with `-c name=value`, and refuses to be built without them.
+
+The staging that is running was made by hand in the console, with the same names. Don't deploy `ClearPath-staging` into that account and region: the names would clash.
+
+**Versions.** `requirements.txt` has the exact version and checksum of everything in the bundle, and the build refuses anything else. To add something, put it in `requirements.in` and run `scripts/lock.sh`. The checks look for known problems on every pull request and every Monday.
 
 ### Checking real images
 
@@ -304,9 +327,9 @@ The account id is in the Api Lambda's logs (`account linked`). Images go to `./r
 
 ## Known gaps and open questions
 
-- **Routes aren't checked before capturing.** Every motion event on a linked account saves an image, while the consent page promises images only for the routes the resident marks. That's fine for staging with our own camera. The resident also needs some pictures before they can mark a route. Settle this before anyone else links an account: either change the consent wording, or capture only until a route is marked and then only for that camera.
+- **The privacy policy and terms are drafts.** They need the business name, a contact address and someone's approval, ideally a lawyer's.
 - **Camera vs sensor detection** uses "capabilities include `video`". Confirm it against the real device list.
 - **Datacenter IPs** can get 406 from Ring until support allowlists the egress IP. Lambda has no fixed egress IP. If Ring needs one, add a VPC with a NAT gateway and an Elastic IP (about $35 a month).
-- **Signing in on a second device means linking again.** Ring allows one link per account, so the resident has to remove ClearPath, which deletes their route, and connect again. Add another way to sign in, such as an emailed link, before launch.
+- **Signing in on a second device** needs a code from a device that is signed in, or an emailed code if alerts are on. Without either, the resident has to remove ClearPath and connect again, which deletes their route.
 - **Object names haven't been measured on real Ring pictures.** Check them on staging before the listing mentions them.
 - **Custom domain**: staging uses the `execute-api` URL. Add a domain before certification so the URLs don't change between stacks.

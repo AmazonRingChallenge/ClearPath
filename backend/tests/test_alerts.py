@@ -10,12 +10,16 @@ import pytest
 from fastapi.testclient import TestClient
 from moto import mock_aws
 
+from helpers import press, remove
+
+from clearpath import alerts
 from clearpath.alerts import DAY_SECONDS, ObstructionAlerts
 from clearpath.app import Deps, create_app
 from clearpath.config import RingCredentials
 from clearpath.emails import MemoryEmailSender
 from clearpath.events import MemoryEventQueue
 from clearpath.images import MemoryImageStore
+from clearpath.locks import Busy
 from clearpath.ring_client import RingClient
 from clearpath.sessions import sign_in
 from clearpath.store import AlertSettings, DynamoStore, MemoryStore, RouteWatch, TokenRecord, WatchedThing
@@ -200,15 +204,15 @@ def test_the_link_asks_for_a_code_sent_to_the_confirmed_address(home):
     assert "j***e@example.com" in page.text and "jane@example.com" not in page.text
     assert len(home.emails.sent) == count  # a mail filter opening the link sends nothing
     assert phone.get("/alerts").status_code == 401
-    assert "Check your email" in phone.post("/alerts/open", data={"a": a}).text
+    assert "Check your email" in press(phone, "/alerts/open", {"a": a}).text
     assert home.emails.sent[-1].to == "jane@example.com"
     code = home.code()
     # A sign-in code can't confirm an address.
     assert browser.post("/alerts/code", data={"code": code}).status_code == 422
-    res = phone.post("/alerts/open", data={"a": a, "code": code}, follow_redirects=False)
+    res = press(phone, "/alerts/open", {"a": a, "code": code}, follow_redirects=False)
     assert res.headers["location"] == "/"
     assert phone.get("/alerts").status_code == 200
-    assert "expired" in home.browser().post("/alerts/open", data={"a": a, "code": code}).text  # used
+    assert "expired" in press(home.browser(), "/alerts/open", {"a": a, "code": code}).text  # used
 
 
 def test_someone_elses_link_does_not_open_my_page(home):
@@ -222,7 +226,7 @@ def test_made_up_links_do_nothing(home, a):
     home.confirmed()
     for method in ("get", "post"):
         assert getattr(home.browser(), method)("/alerts/unsubscribe", params={"a": a}).status_code == 404
-    assert home.browser().post("/alerts/open", data={"a": a}).status_code == 404
+    assert press(home.browser(), "/alerts/open", {"a": a}).status_code == 404
     assert home.store.get_alerts("jane").enabled
 
 
@@ -240,7 +244,7 @@ def test_unsubscribing_from_the_email_or_the_mail_apps_button(home):
 
 def test_removing_clearpath_removes_the_address(home):
     browser = home.confirmed()
-    home.store.delete_account("jane")
+    remove(home.store, "jane")
     assert home.store.get_alerts("jane") is None
     assert browser.get("/alerts").status_code == 401
 
@@ -318,16 +322,18 @@ def test_a_refused_alert_is_tried_again_with_the_next_picture():
     assert a.check(thing(t, t + MINUTE), last=t + MINUTE)
 
 
-def test_two_pictures_at_once_send_one_email():
+def test_two_pictures_at_once_send_one_email(monkeypatch):
     a, t = Alerts(), START + 15 * MINUTE
-    inner = a.store.put_alerts
+    monkeypatch.setattr(alerts, "SEND_WAIT_SECONDS", 0)
+    send = a.emails.send
 
-    def racing(settings):
-        a.store.put_alerts = inner
-        a.check(thing(t, t), last=t)  # another worker gets there first
-        return inner(settings)
+    def racing(email):
+        with pytest.raises(Busy):  # another worker, while this one is still sending
+            a.check(thing(t, t), last=t)
+        return send(email)
 
-    a.store.put_alerts = racing
+    a.emails.send = racing
+    a.check(thing(t, t), last=t)
     a.check(thing(t, t), last=t)
     assert len(a.emails.sent) == 1
 
@@ -347,7 +353,7 @@ def test_dynamo_keeps_settings_and_never_brings_back_a_deleted_account():
     assert store.put_alerts(first) and not store.put_alerts(first)
     saved = store.get_alerts("jane")
     assert saved == replace(first, version=1)
-    store.delete_account("jane")
+    remove(store, "jane")
     assert store.get_alerts("jane") is None
     assert not store.put_alerts(saved)
 

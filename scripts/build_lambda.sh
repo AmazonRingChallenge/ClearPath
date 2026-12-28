@@ -9,7 +9,8 @@ py="$(command -v python || command -v python3 || true)"
 [ -n "$py" ] || { echo "Python not found. Activate the virtual environment first." >&2; exit 1; }
 rm -rf "$dist"
 mkdir -p "$dist"
-"$py" -m pip install --quiet \
+# Only the exact files whose checksums are in requirements.txt (written by scripts/lock.sh).
+"$py" -m pip install --quiet --no-deps --require-hashes \
   --target "$dist" \
   --platform manylinux2014_x86_64 \
   --platform manylinux_2_28_x86_64 \
@@ -18,5 +19,6 @@ mkdir -p "$dist"
   --only-binary=:all: \
   -r "$root/backend/requirements.txt"
 cp -R "$root/backend/clearpath" "$dist/clearpath"
+rm -rf "$dist/bin"  # command line tools, which hold the path of the Python that built this
 find "$dist" -name '__pycache__' -type d -prune -exec rm -rf {} +
 echo "Built $dist"

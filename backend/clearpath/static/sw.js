@@ -1,6 +1,38 @@
-// Runs in the background to show ClearPath's notifications (sent by push.py). It keeps no pages or pictures.
-self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+// Runs in the background to show ClearPath's notifications (sent by push.py), and a page of its own when
+// there is no connection. That page and what it needs to look right are all it keeps: never a page about
+// a home, an answer from the server or a picture, which would outlast signing out.
+const KEPT = "clearpath-offline-1";
+const OFFLINE = "/offline";
+const PARTS = ["/static/app.css", "/static/logo.svg", "/static/icons.svg", "/static/figtree.woff2"];
+
+self.addEventListener("install", (event) => {
+  self.skipWaiting();
+  event.waitUntil(
+    caches
+      .open(KEPT)
+      .then((cache) => cache.addAll([OFFLINE, ...PARTS]))
+      .catch(() => {}), // notifications work without it
+  );
+});
+self.addEventListener("activate", (event) =>
+  event.waitUntil(
+    (async () => {
+      for (const name of await caches.keys()) if (name !== KEPT) await caches.delete(name);
+      await self.clients.claim();
+    })(),
+  ),
+);
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  const { origin, pathname } = new URL(request.url);
+  if (request.method !== "GET" || origin !== self.location.origin) return;
+  if (request.mode === "navigate") {
+    event.respondWith(fetch(request).catch(async () => (await caches.match(OFFLINE)) ?? Response.error()));
+  } else if (PARTS.includes(pathname)) {
+    event.respondWith(fetch(request).catch(async () => (await caches.match(pathname)) ?? Response.error()));
+  }
+});
 
 self.addEventListener("push", (event) => {
   let note = {};

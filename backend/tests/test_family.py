@@ -6,6 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from moto import mock_aws
 
+from helpers import remove
+
 from clearpath import family
 from clearpath.alerts import ObstructionAlerts
 from clearpath.app import Deps, create_app
@@ -356,7 +358,7 @@ def test_removing_clearpath_removes_family_too(home):
     margaret = home.resident()
     sam_id, sam = home.helper(margaret)
     act(sam, home.find(), "handle")
-    home.store.delete_account("margaret")
+    remove(home.store, "margaret")
     assert sam.get("/api/shared").status_code == 401
     # Even after connecting again.
     home.link("margaret")

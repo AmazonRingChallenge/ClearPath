@@ -39,20 +39,23 @@ from pydantic import BaseModel, Field
 from . import family
 from .alerts import FREQUENCIES, family_link
 from .crypto import mask_email
+from .deletion import forget_if_gone
 from .emails import EmailSender, clean_address, compose
 from .i18n import remember_language, t
 from .images import ImageStore
+from .limits import JOIN, Limiter
 from .pages import NAV, PRIVATE, load, render, signed_out
 from .places import Places
 from .sessions import current_session, renew, session_required
-from .store import Finding, Member, Store, TokenRecord
+from .store import Finding, Member, Store, TokenRecord, WalkingRoute
 from .things import looks_like
 from .turns import wants_email
-from .walking_routes import require_json
+from .walking_routes import editing, require_json
 
 log = logging.getLogger(__name__)
 
 RECENT_SECONDS = 7 * 24 * 60 * 60  # how long family sees that a spot is clear again
+FRESH_SECONDS = 24 * 60 * 60  # after this without a usable picture, family is told
 
 
 class InviteInput(BaseModel):
@@ -76,6 +79,11 @@ class TokenInput(BaseModel):
     token: str = Field(max_length=1000)
 
 
+class JoinInput(TokenInput):
+    # Made up by the page. If the answer gets lost, the same page may ask again with the same one.
+    attempt: str = Field(default="", max_length=100)
+
+
 class AlertInput(BaseModel):
     every_days: Literal[0, 1, 7]  # 0 is off
     email: str = Field(default="", max_length=300)
@@ -87,7 +95,7 @@ class TaskInput(BaseModel):
 
 
 def create_router(
-    store: Store, images: ImageStore | None, emails: EmailSender | None, base_url: str | None
+    store: Store, images: ImageStore | None, emails: EmailSender | None, base_url: str | None, limiter: Limiter
 ) -> APIRouter:
     router = APIRouter()
     require_session = session_required(store)
@@ -136,8 +144,7 @@ def create_router(
 
     def still_linked(account_id: str) -> None:
         # The resident removed ClearPath while this was saving. Keep nothing.
-        if store.get_linked(account_id) is None:
-            store.delete_account(account_id)
+        if forget_if_gone(store, None, account_id):
             raise HTTPException(401, t("Please sign in again."))
 
     def may_email(account_id: str) -> bool:
@@ -203,22 +210,24 @@ def create_router(
         email = clean_address(body.email) if body.email.strip() else None
         if body.email.strip() and email is None:
             raise HTTPException(422, t("That email address doesn't look right."))
-        cameras = check_cameras(account_id, body.cameras)
-        current = store.list_members(account_id)
-        if len(current) >= family.MAX_MEMBERS:
-            raise HTTPException(409, t("You can invite up to {count} people. Remove someone first.", count=family.MAX_MEMBERS))
-        if email and any(m.email == email for m in current):
-            raise HTTPException(409, t("Someone with this email address is already on your list."))
-        member, token = family.new_member(account_id, name, home_name, cameras, body.pictures, email)
-        store.add_member(member)
+        with editing(store, account_id):
+            cameras = check_cameras(account_id, body.cameras)
+            current = store.list_members(account_id)
+            if len(current) >= family.MAX_MEMBERS:
+                raise HTTPException(409, t("You can invite up to {count} people. Remove someone first.", count=family.MAX_MEMBERS))
+            if email and any(m.email == email for m in current):
+                raise HTTPException(409, t("Someone with this email address is already on your list."))
+            member, token = family.new_member(account_id, name, home_name, cameras, body.pictures, email)
+            store.add_member(member)
         still_linked(account_id)
         log.info("family member invited", extra={"account_id": account_id, "member": member.member_id})
         return {"member": describe(member), "token": token, "emailed": email_invite(member, token)}
 
     @router.patch("/api/family/{member_id}", dependencies=json_only)
     def change_access(account: Resident, member_id: str, body: AccessInput) -> dict:
-        cameras = check_cameras(account.account_id, body.cameras)
-        member = store.update_member(account.account_id, member_id, cameras=cameras, pictures=body.pictures)
+        with editing(store, account.account_id):  # a camera may be being turned off
+            cameras = check_cameras(account.account_id, body.cameras)
+            member = store.update_member(account.account_id, member_id, cameras=cameras, pictures=body.pictures)
         if member is None:
             raise HTTPException(404, t("This person no longer has access."))
         log.info("family access changed", extra={"account_id": account.account_id, "member": member_id})
@@ -281,18 +290,20 @@ def create_router(
         return HTTPException(404, t("This invitation has already been used or has run out. Ask for a new link."))
 
     @router.post("/api/join/look", dependencies=json_only)
-    def look(body: TokenInput, response: Response) -> dict:
+    def look(request: Request, body: TokenInput, response: Response) -> dict:
         response.headers.update(PRIVATE)
+        limiter.check_address(JOIN, request)
         member = family.look_at_invite(store, body.token)
         if member is None:
             raise invalid()
         return {"name": member.name, "home_name": member.home_name, "pictures": member.pictures}
 
     @router.post("/api/join", dependencies=json_only)
-    def join(request: Request, body: TokenInput, response: Response) -> dict:
+    def join(request: Request, body: JoinInput, response: Response) -> dict:
         response.headers.update(PRIVATE)
+        limiter.check_address(JOIN, request)
         try:
-            member = family.join(store, request, response, body.token)
+            member = family.join(store, request, response, body.token, body.attempt)
         except family.HomesFull as exc:
             text = t("This browser can't show any more homes. Leave one first, or open the link in another browser.")
             raise HTTPException(409, text) from exc
@@ -342,6 +353,12 @@ def create_router(
 
         return {"homes": sorted(homes, key=urgency)}
 
+    def _looked_at(route: WalkingRoute) -> bool:
+        watch = store.get_watch(route.account_id, route.camera, route.route_id)
+        if watch is None or watch.route_version != route.version:
+            return route.updated_at > time.time() - FRESH_SECONDS  # just marked
+        return not watch.problem and watch.checked_ms > (time.time() - FRESH_SECONDS) * 1000
+
     def shared_home(member: Member) -> dict:
         members = store.list_members(member.account_id)
         tasks = {t.finding_id: t for t in store.list_tasks(member.account_id)}
@@ -350,6 +367,9 @@ def create_router(
         since = (time.time() - RECENT_SECONDS) * 1000
         places = Places(store, member.account_id)
         return {
+            # Whether every route they help with was looked at in the last day. No more than that:
+            # when the camera last saw movement says when someone was up.
+            "up_to_date": all(_looked_at(r) for r in places.routes if r.camera in member.cameras),
             "id": member.member_id,
             "name": member.name,
             "home_name": member.home_name,

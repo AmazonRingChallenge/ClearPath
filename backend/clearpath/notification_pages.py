@@ -17,6 +17,7 @@ From the weekly email, without a sign-in:
   GET, POST /weekly/stop
 
   GET    /sw.js                         the script the browser runs when a notification arrives
+  GET    /offline                       what it shows without a connection
 """
 
 import html
@@ -33,6 +34,7 @@ from pydantic import BaseModel, Field
 
 from . import family
 from .crypto import mask_email
+from .deletion import forget_if_gone
 from .emails import EmailSender
 from .i18n import t
 from .pages import NAV, PRIVATE, STATIC_DIR, load, render, signed_out
@@ -76,7 +78,7 @@ class TurnsInput(BaseModel):
     zone: str = Field(default="", max_length=64)
 
 
-assert set(TURN_HOURS) == {2, 4, 8}
+assert set(TURN_HOURS) == {2, 4, 8}  # noqa: S101
 
 
 @dataclass(frozen=True)
@@ -98,8 +100,8 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
 
     def still_allowed(person: Person) -> None:
         """They may have been removed, or the account deleted, while something was saving. Keep nothing."""
-        if store.get_linked(person.account_id) is None:
-            store.delete_account(person.account_id)
+        if forget_if_gone(store, None, person.account_id):
+            pass
         elif person.member is None or store.get_member(person.account_id, person.id):
             return
         else:
@@ -327,5 +329,13 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
     def service_worker() -> FileResponse:
         # Served from the top so that it covers every page. Browsers must see a new version right away.
         return FileResponse(STATIC_DIR / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @router.get("/offline", response_class=HTMLResponse)
+    def offline() -> HTMLResponse:
+        # Kept in the browser, so nothing about a home may ever be on it.
+        body = f'<section class="card"><h1>{t("You\'re offline")}</h1><p>'
+        body += t("ClearPath needs a connection to show how your route is. Check your internet connection, then try again.")
+        body += f'</p><div class="actions"><a class="button" href="/">{t("Try again")}</a></div></section>'
+        return render(t("Offline"), body)
 
     return router

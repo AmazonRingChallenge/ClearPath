@@ -1,9 +1,8 @@
 """Notifications on phones, the bedtime check, the weekly summary, and family taking turns.
 
 Two things start this: a picture that was just checked (after_check), and a timer that runs
-every 15 minutes (run), for what depends on the clock. Every message is claimed in the store
-before it's sent, so running twice never sends twice, and given back if sending failed, so the
-next run tries again.
+every 15 minutes (for_home), for what depends on the clock and for what failed before. Messages to
+one person go one at a time, and are written down once they were sent (alerts.py says why).
 
 Ring's design guide asks for at most one routine email or text a day, with a choice of what to
 get and how often. So for each person, and only if they turned it on:
@@ -24,12 +23,13 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
 from statistics import median
 from urllib.parse import urlencode
 
-from .alerts import DAY_SECONDS, ObstructionAlerts, email_link, news, roughly, tell_family
+from . import metrics
+from .alerts import DAY_SECONDS, ObstructionAlerts, email_link, news, roughly, sending
 from .emails import Email, EmailSender, compose
 from .family import RESIDENT, pack, task_view
 from .i18n import later, speaking, t
@@ -37,7 +37,7 @@ from .places import Places
 from .push import Notification, PushSender, Result
 from .store import RESIDENT_ID, Device, Member, NotifySettings, RouteWatch, Store, WalkingRoute
 from .things import THINGS, looks_like, phrase
-from .turns import Turns, clock, is_night, local
+from .turns import Turns, clock, is_night, local, wants_email
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,8 @@ FRESH_SECONDS = 6 * 60 * 60  # how old a picture the bedtime check may still go 
 # Someone sitting in front of the camera hides the view too, so wait until it has lasted.
 MOVED_PICTURES, MOVED_FOR_MS = 3, 30 * 60 * 1000
 WEEKLY_HOUR = 18
+# How long to keep trying a device that didn't get a notification the others did.
+UNDELIVERED_SECONDS = 60 * 60
 SUNDAY = 6
 WEEKDAYS = (
     later("Monday"),
@@ -301,17 +303,26 @@ class Reminders:
         self.email_alerts = ObstructionAlerts(store, emails, base_url, now) if emails else None
 
     def after_check(self, watch: RouteWatch) -> None:
-        """A new picture was compared. Tell whoever should hear about it."""
-        if self.email_alerts:
-            self.email_alerts.after_check(watch)
+        """A new picture was compared. Tell whoever should hear about it. Raises if that failed for
+        someone, after trying the others."""
+        if not self._is_current(watch):
+            return  # a newer picture or a change came in between
         now = int(self.now())
+        failures = [self._attempt(self.email_alerts.after_check, watch)] if self.email_alerts else []
         turns = Turns(self.store, watch.account_id, now)
         for person in people(self.store, watch.account_id):
-            self._safely(self._alert, person, [watch], turns, now)
-            self._safely(self._moved, person, [watch], now)
+            failures.append(self._safely(self._alert, person, [watch], turns, now))
+            failures.append(self._safely(self._moved, person, [watch], now))
+        if failed := [f for f in failures if f]:
+            raise failed[0]
+
+    def _is_current(self, watch: RouteWatch) -> bool:
+        latest = self.store.get_watch(watch.account_id, watch.camera, watch.route_id)
+        return latest is not None and latest.version == watch.version
 
     def run(self, seconds_left: Callable[[], float] = lambda: float("inf")) -> int:
-        """Everything that is due now, for every home. How many homes were looked at."""
+        """Everything that is due now, for every home. How many homes were looked at. With a queue,
+        handlers.py has the worker do each home by itself instead."""
         done = 0
         accounts = self.store.list_linked()
         for account in accounts:
@@ -319,55 +330,144 @@ class Reminders:
                 log.error("reminders stopped early", extra={"done": done, "accounts": len(accounts)})
                 break
             try:
-                self._home(account.account_id)
+                self.for_home(account.account_id)
             except Exception:
+                metrics.count("RemindersFailed")
                 log.exception("reminders failed", extra={"account_id": account.account_id})
             done += 1
         return done
 
-    def _home(self, account_id: str) -> None:
+    def for_home(self, account_id: str) -> None:
+        if self.store.get_linked(account_id) is None:
+            return
         now = int(self.now())
         everyone = [(p, s) for p in people(self.store, account_id) if (s := self.store.get_notify(account_id, p.id))]
-        turns = Turns(self.store, account_id, now)
-        if not turns.hours and not any(s.alerts or s.bedtime or s.weekly or s.moved for _, s in everyone):
+        for person, settings in everyone:
+            if settings.undelivered:
+                self._safely(self._deliver_rest, person, now)
+        alerts = self.store.get_alerts(account_id)
+        emails = (alerts and alerts.enabled) or any(wants_email(m) for m in self.store.list_members(account_id))
+        emails = bool(emails and self.email_alerts)
+        if not emails and not any(s.alerts or s.bedtime or s.weekly or s.moved for _, s in everyone):
             return
+        turns = Turns(self.store, account_id, now)
         watches: list[tuple[WalkingRoute, RouteWatch | None]] = []
         for route in self.store.list_routes(account_id):
             watch = self.store.get_watch(account_id, route.camera, route.route_id)
             # What was found on an earlier version of the route no longer applies.
             watches.append((route, watch if watch and watch.route_version == route.version else None))
         recent = [w for _, w in watches if w and w.last_ms / 1000 > now - DAY_SECONDS]
-        if turns.hours and self.emails:
+        if emails:
+            # What failed, or had to wait for someone's turn or for the day to be over.
             for watch in recent:
-                tell_family(self.store, self.emails, self.base_url, watch, now)
+                self._attempt(self.email_alerts.after_check, watch)
         for person, _ in everyone:
             self._safely(self._alert, person, recent, turns, now)
             self._safely(self._moved, person, recent, now)
             self._safely(self._bedtime, person, watches, now)
             self._safely(self._weekly, person, now)
 
-    def _safely(self, step: Callable, person: Person, *args) -> None:
+    @staticmethod
+    def _attempt(step: Callable, watch: RouteWatch) -> Exception | None:
+        try:
+            step(watch)
+        except Exception as exc:
+            metrics.count("AlertsNotSent")
+            log.exception("email alerts failed", extra={"account_id": watch.account_id})
+            return exc
+        return None
+
+    def _safely(self, step: Callable, person: Person, *args) -> Exception | None:
         """One person's trouble shouldn't cost the others their message."""
         try:
             step(person, *args)
-        except Exception:
+        except Exception as exc:
+            metrics.count("RemindersFailed")
             log.exception("reminder failed", extra={"account_id": person.account_id, "person": person.id})
+            return exc
+        return None
 
-    def _send(self, before: NotifySettings, claim: NotifySettings, send: Callable[[], bool], kind: str) -> None:
-        if not self.store.put_notify(claim):
-            return  # something else was saved at the same moment; the next run looks again
-        ids = {"account_id": claim.account_id, "person": claim.person, "kind": kind}
-        if send():
-            log.info("reminder sent", extra=ids)
-            return
-        log.warning("reminder not sent", extra=ids)
-        self.store.put_notify(replace(before, version=claim.version + 1))
+    def _send(
+        self,
+        person: Person,
+        due: Callable[[NotifySettings], dict | None],
+        send: Callable[[], list[dict] | None],
+        kind: str,
+    ) -> None:
+        """`due` gives what to write down after sending, or None if it isn't due any more: something
+        else may have been sent since this was prepared. `send` gives the devices that didn't get it,
+        or None if nobody did."""
+        ids = {"account_id": person.account_id, "person": person.id, "kind": kind}
+        with sending(self.store, person.account_id, person.id):
+            settings = self.store.get_notify(person.account_id, person.id)
+            if settings is None or due(settings) is None:
+                return
+            missed = send()
+            if missed is None:
+                metrics.count("AlertsNotSent")
+                log.warning("reminder not sent", extra=ids)
+                return
+            log.info("reminder sent", extra={**ids, "devices_missed": len(missed)})
+            for _ in range(10):  # they may be changing their settings at the same moment
+                settings = self.store.get_notify(person.account_id, person.id)
+                if settings is None:
+                    return
+                changes = due(settings) or {}
+                rest = [*settings.undelivered, *missed][-20:]
+                if self.store.put_notify(replace(settings, **changes, undelivered=rest)):
+                    return
+            log.error("sent, but not remembered: it may be sent again", extra=ids)
 
-    def _push_all(self, devices: list[Device], note: Notification) -> bool:
-        return send_to(self.store, self.push, devices, note)
+    def _deliver_rest(self, person: Person, now: int) -> None:
+        """Try the devices again that missed a notification, for as long as it's still useful."""
+        with sending(self.store, person.account_id, person.id):
+            settings = self.store.get_notify(person.account_id, person.id)
+            if settings is None or not settings.undelivered:
+                return
+            devices = {d.id: d for d in self._devices(person)}
+            rest = []
+            for one in settings.undelivered:
+                device = devices.get(one["device"])
+                if device is None or one["until"] <= now:
+                    continue
+                if send_to(self.store, self.push, [device], Notification(**one["note"])).failed:
+                    rest.append(one)
+            for _ in range(10):
+                if self.store.put_notify(replace(settings, undelivered=rest)):
+                    return
+                settings = self.store.get_notify(person.account_id, person.id)
+                if settings is None:
+                    return
+
+    def _push_all(self, devices: list[Device], note: Notification) -> list[dict] | None:
+        """The devices to try again later, or None if not one got it."""
+        done = send_to(self.store, self.push, devices, note)
+        if not done:
+            return None
+        until = int(self.now()) + UNDELIVERED_SECONDS
+        return [{"device": d.id, "until": until, "note": asdict(note)} for d in done.failed]
 
     def _devices(self, person: Person) -> list[Device]:
-        return self.store.list_devices(person.account_id, person.id) if self.push else []
+        if not self.push:
+            return []
+        devices = self.store.list_devices(person.account_id, person.id)
+        signed_in = [d for d in devices if self._is_signed_in(person, d)]
+        for device in devices:
+            if device not in signed_in:
+                # Someone else may have this device by now, so it hears nothing more about this home.
+                settings = self.store.get_notify(person.account_id, person.id)
+                with speaking(settings.language if settings else ""):
+                    note = Notification(
+                        t("Notifications have stopped"), t("Open ClearPath and sign in to turn them on again."), "/", "signed-out"
+                    )
+                self.push.send(device, note)
+                self.store.delete_device(device.account_id, device.person, device.id)
+        return signed_in
+
+    def _is_signed_in(self, person: Person, device: Device) -> bool:
+        if person.member:
+            return self.store.family_session_member(person.account_id, device.session_hash) == person.id
+        return self.store.has_session(person.account_id, device.session_hash)
 
     def _alert(self, person: Person, watches: list[RouteWatch], turns: Turns, now: int) -> None:
         settings = self.store.get_notify(person.account_id, person.id)
@@ -394,8 +494,13 @@ class Reminders:
         with speaking(settings.language):
             named = [place for w in where if (place := places.where(w.camera, w.route_id))]
             note = alert_note(person, things, named, passed)
-        claim = replace(settings, alert_sent_at=now, alerted=alerted)
-        self._send(settings, claim, lambda: self._push_all(devices, note), "alert")
+
+        def due(latest: NotifySettings) -> dict | None:
+            if not latest.alerts or latest.alert_sent_at != settings.alert_sent_at:
+                return None
+            return {"alert_sent_at": now, "alerted": alerted}
+
+        self._send(person, due, lambda: self._push_all(devices, note), "alert")
 
     def _moved(self, person: Person, watches: list[RouteWatch], now: int) -> None:
         if person.member:
@@ -413,8 +518,13 @@ class Reminders:
         with speaking(settings.language):
             note = moved_note(person, new[0], Places(self.store, person.account_id).where(new[0].camera, new[0].route_id))
         told = {**settings.moved_told, new[0].key: moved_time(new[0])}
-        claim = replace(settings, moved_sent_at=now, moved_told=told)
-        self._send(settings, claim, lambda: self._push_all(devices, note), "camera moved")
+
+        def due(latest: NotifySettings) -> dict | None:
+            if not latest.moved or latest.moved_sent_at != settings.moved_sent_at:
+                return None
+            return {"moved_sent_at": now, "moved_told": told}
+
+        self._send(person, due, lambda: self._push_all(devices, note), "camera moved")
 
     def _bedtime(self, person: Person, watches: list[tuple[WalkingRoute, RouteWatch | None]], now: int) -> None:
         settings = self.store.get_notify(person.account_id, person.id)
@@ -431,7 +541,11 @@ class Reminders:
             return
         with speaking(settings.language):
             note = bedtime_note(person, theirs, Places(self.store, person.account_id), settings.zone, now)
-        self._send(settings, replace(settings, bedtime_day=today), lambda: self._push_all(devices, note), "bedtime")
+
+        def due(latest: NotifySettings) -> dict | None:
+            return {"bedtime_day": today} if latest.bedtime and latest.bedtime_day != today else None
+
+        self._send(person, due, lambda: self._push_all(devices, note), "bedtime")
 
     def _weekly(self, person: Person, now: int) -> None:
         settings = self.store.get_notify(person.account_id, person.id)
@@ -447,40 +561,58 @@ class Reminders:
             return
         if settings.weekly_day == sunday.isoformat():
             return
-        claim = replace(settings, weekly_day=sunday.isoformat())
+        contact = email_key(self.store, person) if self.emails else None
+
+        def due(latest: NotifySettings) -> dict | None:
+            if not latest.weekly or latest.weekly_day == sunday.isoformat():
+                return None
+            if contact and self._emailed_on(person, here.date(), settings.zone):
+                return None  # today's one email went out a moment ago
+            return {"weekly_day": sunday.isoformat(), **({"weekly_email_at": now} if contact else {})}
+
         with speaking(settings.language):
             summary = week(self.store, person, settings.zone, now)
-        contact = email_key(self.store, person) if self.emails else None
         if contact:
             if self._emailed_on(person, here.date(), settings.zone):
                 return
             with speaking(settings.language):
                 email = weekly_email(person, summary, *contact, self.base_url, self.store)
-            claim = replace(claim, weekly_email_at=now)
-            self._send(settings, claim, lambda: self.emails.send(email), "weekly email")
+            self._send(person, due, lambda: [] if self.emails.send(email) else None, "weekly email")
         elif devices := self._devices(person):
             page = f"/shared/week{person.query}" if person.member else "/week"
             with speaking(settings.language):
                 home = person.member.home_name if person.member else ""
                 title = t("The week at {home}'s home", home=home) if home else t("Your week on ClearPath")
             note = Notification(title, summary.headline, page, f"weekly-{person.id}")
-            self._send(settings, claim, lambda: self._push_all(devices, note), "weekly notification")
+            self._send(person, due, lambda: self._push_all(devices, note), "weekly notification")
 
     def _emailed_on(self, person: Person, day: date, zone: str) -> bool:
         if person.member:
-            sent_at = person.member.alert_sent_at
+            member = self.store.get_member(person.account_id, person.id)
+            sent_at = member.alert_sent_at if member else 0
         else:
             alerts = self.store.get_alerts(person.account_id)
             sent_at = alerts.last_sent_at if alerts else 0
         return local(sent_at, zone).date() == day
 
 
-def send_to(store: Store, push: PushSender, devices: list[Device], note: Notification) -> bool:
-    """Whether at least one device's push service accepted it. Forgets devices that are gone."""
-    sent = False
+@dataclass(frozen=True)
+class Delivery:
+    """True if at least one device's push service accepted it."""
+
+    sent: list[Device]
+    failed: list[Device]  # for a reason that may pass
+
+    def __bool__(self) -> bool:
+        return bool(self.sent)
+
+
+def send_to(store: Store, push: PushSender, devices: list[Device], note: Notification) -> Delivery:
+    """Forgets devices that are gone."""
+    done: dict[Result, list[Device]] = {result: [] for result in Result}
     for device in devices:
         result = push.send(device, note)
-        sent = sent or result is Result.SENT
+        done[result].append(device)
         if result is Result.GONE:
             store.delete_device(device.account_id, device.person, device.id)
-    return sent
+    return Delivery(done[Result.SENT], done[Result.FAILED])

@@ -3,6 +3,19 @@
 <section id="loading"><p class="hint">[[Loading your pictures…]]</p>
 <div class="bone medium loading"></div><div class="bone medium loading"></div></section>
 
+<section id="choose" hidden>
+  <h1 tabindex="-1">[[Choose a camera]]</h1>
+  <p>[[Pick a Ring camera that sees the floor of a walking route. ClearPath saves pictures only from the cameras you choose.]]</p>
+  <ul class="rows" id="choices"></ul>
+  <p class="hint" id="finding">[[Asking Ring for your cameras…]]</p>
+  <p class="note" id="none" hidden>[[Ring didn't list a camera that ClearPath may use. In the Ring app, check which devices ClearPath may see.]]</p>
+  <div class="card">
+    <h2>[[Before you choose]]</h2>
+    <p>[[After movement, ClearPath gets a picture from this camera and saves it whole, with everything and everyone in it. Each one is deleted after 7 days.]]</p>
+    <p>[[Please don't choose a camera in a bathroom or another place where people undress. If you haven't marked a route after 7 days, saving stops by itself.]]</p>
+  </div>
+</section>
+
 <section id="looking" hidden>
   <h1 tabindex="-1">[[Finding your route in the new picture…]]</h1>
   <p class="hint">[[This takes a few seconds.]]</p>
@@ -81,7 +94,7 @@
 <section id="saved" hidden>
   <h1 tabindex="-1">[[Cameras and routes]]</h1>
   <div id="routes"></div>
-  <p class="hint">[[Is a camera missing? It appears here after it sees motion for the first time.]]</p>
+  <div class="actions"><button type="button" id="add-camera" class="secondary">[[Add a camera]]</button></div>
 </section>
 
 <section id="route" hidden>

@@ -1,6 +1,9 @@
 // The Install page: shows only the steps for this phone, or a button where the browser has one.
 import { $ } from "./app.js";
 
+// So that opening it without a connection shows a page of ours instead of the browser's.
+navigator.serviceWorker?.register("/sw.js").catch(() => {});
+
 const parts = [...document.querySelectorAll("[data-for]")];
 const show = (...names) => parts.forEach((part) => (part.hidden = !names.includes(part.dataset.for)));
 

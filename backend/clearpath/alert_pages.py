@@ -33,10 +33,13 @@ from dataclasses import replace
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from . import forms
 from .alerts import DAY_SECONDS, FREQUENCIES, email_link
 from .crypto import mask_email
+from .deletion import forget_if_gone
 from .emails import EmailSender, clean_address, compose
 from .i18n import later, same_language_here, t
+from .limits import SIGN_IN, Limiter
 from .pages import NAV, render, signed_out, translated
 from .sessions import Session, current_session, sign_in, split_token
 from .store import RESIDENT_ID, AlertSettings, Store
@@ -92,7 +95,7 @@ def _frequency_fields(settings: AlertSettings) -> str:
     return f"<fieldset><legend>{t("How often")}</legend>{options}</fieldset>"
 
 
-def create_alert_router(store: Store, emails: EmailSender | None, base_url: str | None) -> APIRouter:
+def create_alert_router(store: Store, emails: EmailSender | None, base_url: str | None, limiter: Limiter) -> APIRouter:
     router = APIRouter()
 
     # ── Showing pages ───────────────────────────────────────────────────────
@@ -175,9 +178,7 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
                 current = AlertSettings(account_id, secrets.token_urlsafe(24))
             new = update(current)
             if store.put_alerts(new):
-                if store.get_linked(account_id) is None:
-                    # The resident removed ClearPath while this was saving. Keep nothing.
-                    store.delete_account(account_id)
+                if forget_if_gone(store, None, account_id):
                     raise Problem(t("Please sign in again."), 401)
                 return new
         raise Problem(t(BUSY), 409)
@@ -351,12 +352,16 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
             return None
         return settings if store.get_linked(settings.account_id) else None
 
-    def sign_in_page(settings: AlertSettings, a: str, *, sent: bool, status: int = 200, bad: str = "") -> HTMLResponse:
+    def sign_in_page(
+        request: Request, settings: AlertSettings, a: str, *, sent: bool, status: int = 200, bad: str = ""
+    ) -> HTMLResponse:
+        token = forms.form_token(request)
+        fields = _hidden("a", a) + forms.hidden(token)
         to = html.escape(mask_email(settings.email))
-        send = f'<form method="post" action="/alerts/open">{_hidden("a", a)}<div class="actions">'
+        send = f'<form method="post" action="/alerts/open">{fields}<div class="actions">'
         if sent:
             body = f"""<section class="card"><h1>{t("Check your email")}</h1>
-<form method="post" action="/alerts/open">{_hidden("a", a)}
+<form method="post" action="/alerts/open">{fields}
  <p>{t("We sent a code to <strong>{address}</strong>. It works for 15 minutes.", address=to)}</p>
  {_code_field()}
  <div class="actions"><button>{t("Sign in")}</button></div>
@@ -372,7 +377,7 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
 )}</p>
 {send}<button>{t("Email me a code")}</button></div></form>
 <p class="hint">{t("You'll stay signed in on this device. On a shared device, sign out when you're done.")}</p></section>"""
-        return show(t("Sign in"), body, status=status, bad=bad)
+        return forms.keep(show(t("Sign in"), body, status=status, bad=bad), token)
 
     @router.get("/alerts/open")
     def open_alert(request: Request, a: str = "") -> Response:
@@ -382,20 +387,28 @@ def create_alert_router(store: Store, emails: EmailSender | None, base_url: str 
         session = current_session(store, request)
         if session and session.account.account_id == settings.account_id:
             return RedirectResponse("/", status_code=303)
-        return sign_in_page(settings, a, sent=False)
+        return sign_in_page(request, settings, a, sent=False)
 
     @router.post("/alerts/open")
-    def sign_in_with_code(request: Request, a: str = Form(default=""), code: str = Form(default="")) -> Response:
+    def sign_in_with_code(
+        request: Request,
+        a: str = Form(default=""),
+        code: str = Form(default=""),
+        form_token: str = Form(default="", max_length=200),
+    ) -> Response:
         settings = from_link(a)
         if settings is None:
             return bad_link()
+        if not forms.is_ours(request, form_token):
+            return sign_in_page(request, settings, a, sent=bool(code), status=403, bad=t("Please try again here, on this page."))
+        limiter.check_address(SIGN_IN, request)
         try:
             if not code:
                 send_code(settings.account_id, "sign-in")
-                return sign_in_page(settings, a, sent=True)
+                return sign_in_page(request, settings, a, sent=True)
             use_code(settings.account_id, "sign-in", code)
         except Problem as problem:
-            return sign_in_page(settings, a, sent=bool(code), status=problem.status, bad=problem.text)
+            return sign_in_page(request, settings, a, sent=bool(code), status=problem.status, bad=problem.text)
         response = RedirectResponse("/", status_code=303)
         sign_in(store, response, settings.account_id)
         same_language_here(store, request, response, settings.account_id, RESIDENT_ID)

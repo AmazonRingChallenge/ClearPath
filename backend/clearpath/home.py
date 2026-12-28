@@ -68,6 +68,7 @@ def create_router(store: Store) -> APIRouter:
         places = Places(store, account_id)
         watched = [r.first_saved_at or r.updated_at for r in places.routes]
         return {
+            "home": hashlib.sha256(account_id.encode()).hexdigest()[:12],  # to tell homes apart on a shared device
             "since_ms": min(watched) * 1000 if watched else None,  # when watching began
             "findings": [
                 {
@@ -90,19 +91,9 @@ def create_router(store: Store) -> APIRouter:
 
     @router.get("/api/changes")
     def changes(session: Annotated[Session, Depends(session_required(store))], response: Response) -> dict:
-        """Cheap enough to ask every few seconds: no pictures are listed or read."""
+        """Cheap enough to ask every few seconds: one number, which the store raises with every change."""
         response.headers.update(PRIVATE)
         account_id = session.account.account_id
-        routes = store.list_routes(account_id)
-        state = [
-            routes,
-            [store.get_watch(account_id, r.camera, r.route_id) for r in routes],
-            sorted(store.list_cameras(account_id), key=lambda c: c.camera),
-            store.list_findings(account_id),
-            store.list_lessons(account_id),
-            sorted(store.list_tasks(account_id), key=lambda t: t.finding_id),
-            [(m.member_id, m.name, bool(m.joined_at)) for m in store.list_members(account_id)],
-        ]
-        return {"version": hashlib.sha256(repr(state).encode()).hexdigest()[:16]}
+        return {"version": str(store.get_revision(account_id))}
 
     return router

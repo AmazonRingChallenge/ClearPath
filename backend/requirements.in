@@ -1,0 +1,11 @@
+# What goes into the Lambda bundle. requirements.txt is made from this, with exact versions and
+# checksums, by scripts/lock.sh. boto3 is left out on purpose: the Lambda Python runtime already
+# includes it, and bundling it adds ~40 MB and slows cold starts.
+fastapi>=0.115
+mangum>=0.19
+httpx>=0.27
+python-multipart>=0.0.9
+numpy>=2.2
+pillow>=11
+cryptography>=44
+tzdata>=2025.2

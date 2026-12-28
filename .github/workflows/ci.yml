@@ -3,29 +3,73 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "0 13 * * 1" # Mondays: newly published problems in what we use
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Actions are pinned to a commit, because a tag can be moved. Dependabot updates them.
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install -e './backend[dev]'
-      - run: pytest -q backend
+      - run: pip install --require-hashes -r backend/requirements-dev.txt
+      - run: pip install --no-deps --no-build-isolation -e backend
+      - run: ruff check --config backend/pyproject.toml backend infra scripts
+      - run: pytest -q -n auto backend
+      - name: Known problems in what we use
+        # Left out, look again when Pillow has a fix: CVE-2026-137940 is a crash in ImageMath, which we don't use.
+        run: |
+          pip-audit --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r backend/requirements.txt
+          pip-audit --require-hashes --disable-pip -r infra/requirements.txt
+
   infra:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-      - run: pip install -r infra/requirements.txt
+      - run: pip install --require-hashes -r infra/requirements.txt
       - run: scripts/build_lambda.sh
-      - run: npx -y aws-cdk@2 synth --quiet
+      - run: python scripts/zip_bundle.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: npm ci --ignore-scripts
+        working-directory: infra
+      - name: Both stacks can be built
         working-directory: infra
         env:
           CDK_DEFAULT_ACCOUNT: "123456789012"
+        run: |
+          npx cdk synth --quiet
+          npx cdk synth --quiet -c stage=prod -c baseUrl=https://example.com -c emailFrom=a@example.com \
+            -c alarmEmail=a@example.com -c supportEmail=a@example.com -c operator=Example -c policyDate=2027-01-01
+      - name: List of what is in the bundle
+        run: |
+          pip install --require-hashes -r backend/requirements-dev.txt
+          pip-audit --require-hashes --disable-pip -r backend/requirements.txt -f cyclonedx-json -o backend/build/sbom.json || true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: clearpath-lambda
+          path: |
+            backend/build/clearpath-lambda.zip
+            backend/build/sbom.json
+          if-no-files-found: error
+          retention-days: 30

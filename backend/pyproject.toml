@@ -28,5 +28,18 @@ include = ["clearpath*"]
 [tool.setuptools.package-data]
 clearpath = ["static/*", "templates/*", "object_names*"]
 
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "S"]
+ignore = [
+  "B008",  # Depends() in a default is how FastAPI works
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/*" = ["S", "B", "F811"]  # F811: a fixture and the test that uses it have the same name
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

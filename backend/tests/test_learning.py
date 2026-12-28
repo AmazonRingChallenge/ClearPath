@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from moto import mock_aws
 from PIL import Image
+from helpers import remove
 from test_obstructions import ACCOUNT, BOX, CAMERA, CLEAR, MINUTE, ROUTE, SHOE, START, picture
 from test_obstructions import Home as Watched
 from test_walking_routes import Home as Linked
@@ -333,5 +334,5 @@ def test_store(kind, monkeypatch):
         assert store.get_finding("jane", "1-a") == found
         assert store.change_finding("jane", "1-a", name=None).name is None
         assert store.change_finding("jane", "gone", name="box") is None and len(store.list_findings("jane")) == 1
-        store.delete_account("jane")
+        remove(store, "jane")
         assert store.list_lessons("jane") == [] and len(store.list_lessons("bob")) == 1

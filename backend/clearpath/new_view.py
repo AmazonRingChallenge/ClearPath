@@ -70,7 +70,7 @@ class _Spots:
 
 def _read(content: bytes) -> np.ndarray:
     try:
-        image = Image.open(io.BytesIO(content))
+        image = Image.open(io.BytesIO(content), formats=["JPEG"])
         image.draft("L", (WIDTH, HEIGHT))
         image = image.convert("L").resize((WIDTH, HEIGHT), Image.Resampling.BOX)
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
@@ -341,7 +341,7 @@ class _Glance:
     def __init__(self, taken_ms: int, content: bytes) -> None:
         self.taken_ms, self.content = taken_ms, content
         try:
-            image = Image.open(io.BytesIO(content))
+            image = Image.open(io.BytesIO(content), formats=["JPEG"])
             image.draft("RGB", SMALL)
             image = image.convert("RGB").resize(SMALL, Image.Resampling.BOX)
         except (OSError, ValueError, Image.DecompressionBombError) as exc:

@@ -21,8 +21,10 @@ import secrets
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from . import family
+from . import family, forms
+from .deletion import forget_if_gone
 from .i18n import same_language_here, t
+from .limits import SIGN_IN, Limiter
 from .pages import NAV, load, render, signed_out
 from .sessions import current_session, sign_in
 from .store import RESIDENT_ID, Store
@@ -42,15 +44,14 @@ def tidy(typed: str) -> str:
     return "".join(c for c in typed.upper() if c.isalnum())
 
 
-def create_router(store: Store) -> APIRouter:
+def create_router(store: Store, limiter: Limiter) -> APIRouter:
     router = APIRouter()
 
     def new_code(people: list[tuple[str, str]]) -> str:
         code = "".join(secrets.choice(LETTERS) for _ in range(LENGTH))
         store.put_sign_in_code(_hash(code), people, CODE_SECONDS)
         for account_id, _ in people:
-            if store.get_linked(account_id) is None:
-                store.delete_account(account_id)
+            forget_if_gone(store, None, account_id)
         return f"{code[:4]}-{code[4:]}"
 
     def body(request: Request, action: str, code: str = "") -> str:
@@ -96,19 +97,24 @@ def create_router(store: Store) -> APIRouter:
         code = new_code(people) if request.method == "POST" else ""
         return render(t("Another device"), body(request, "/shared/device-code", code))
 
-    def ask(problem: str = "", status: int = 200) -> HTMLResponse:
+    def ask(request: Request, problem: str = "", status: int = 200) -> HTMLResponse:
+        token = forms.form_token(request)
         note = f'<p class="note bad" role="alert">{problem}</p>' if problem else ""
-        return render(t("Sign in with a code"), note + load("code.html"), status=status)
+        body = note + load("code.html").replace("{form_token}", forms.hidden(token))
+        return forms.keep(render(t("Sign in with a code"), body, status=status), token)
 
     @router.get("/code", response_class=HTMLResponse)
-    def code_page() -> HTMLResponse:
-        return ask()
+    def code_page(request: Request) -> HTMLResponse:
+        return ask(request)
 
     @router.post("/code")
-    def use_code(request: Request, code: str = Form(default="", max_length=100)) -> Response:
+    def use_code(
+        request: Request, code: str = Form(default="", max_length=100), form_token: str = Form(default="", max_length=200)
+    ) -> Response:
         # Otherwise another website could sign someone in to an account that isn't theirs.
-        if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
-            return ask(t("Please type the code here."), 403)
+        if not forms.is_ours(request, form_token):
+            return ask(request, t("Please type the code here."), 403)
+        limiter.check_address(SIGN_IN, request)
         found = [(a, p) for a, p in store.use_sign_in_code(_hash(tidy(code))) if store.get_linked(a)]
         if found and found[0][1] == RESIDENT_ID:
             response = RedirectResponse("/", status_code=303)
@@ -118,9 +124,9 @@ def create_router(store: Store) -> APIRouter:
             try:
                 family.sign_in(store, request, response, members)
             except family.HomesFull:
-                return ask(t("This browser can't show any more homes. Leave one first."), 409)
+                return ask(request, t("This browser can't show any more homes. Leave one first."), 409)
         else:
-            return ask(t("That code isn't right, or it's more than 10 minutes old. Please get a new one."), 422)
+            return ask(request, t("That code isn't right, or it's more than 10 minutes old. Please get a new one."), 422)
         same_language_here(store, request, response, *found[0])
         log.info("signed in with a device code", extra={"accounts": [a for a, _ in found]})
         return response

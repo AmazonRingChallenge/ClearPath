@@ -52,7 +52,7 @@ class Picture:
 
     def __init__(self, content: bytes) -> None:
         try:
-            image = Image.open(io.BytesIO(content))
+            image = Image.open(io.BytesIO(content), formats=["JPEG"])
             image.draft("RGB", (WIDTH, HEIGHT))  # decodes a large JPEG at a lower size, much faster
             image = image.convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.BOX)
         except (OSError, ValueError, Image.DecompressionBombError) as exc:

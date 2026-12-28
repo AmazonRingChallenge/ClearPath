@@ -10,6 +10,10 @@ For each new picture, everything we're already watching is one of these:
   still there  the spot looks as it did when last seen
   gone         the spot looks like an approved picture again
   covered      neither, usually because someone is in front of it; leave it as it was
+
+Two pictures can be checked at the same moment, and any step can be cut off. So saving what is being
+watched is the one step that decides, and everything after it (history, alerts) works from what was
+saved, gives way to a newer picture, and can be done again.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ import numpy as np
 from .detection import GRID, Comparison, Picture, UnreadablePicture, align, box, compare, route_mask, same_thing
 from .images import ImageStore
 from .learning import apply_lessons, corrected_name, is_wary
-from .places import forget_route
+from .places import end_findings
 from .store import Finding, Lesson, RouteWatch, Store, WalkingRoute, WatchedThing
 
 if TYPE_CHECKING:
@@ -90,9 +94,19 @@ class ObstructionFinder:
         self.images = images
         self.namer = namer  # called when there is something to name; None leaves everything unnamed
 
-    def check(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> list[RouteWatch]:
+    def check(
+        self,
+        account_id: str,
+        camera: str,
+        taken_ms: int,
+        content: bytes,
+        tell: Callable[[RouteWatch], object] = lambda watch: None,
+    ) -> list[RouteWatch]:
         """Compare a new picture with the approved ones of every route on this camera, and remember
-        what's new. One entry for each route the picture was used for."""
+        what's new. One entry for each route the picture was used for, after calling `tell` with it.
+
+        If something goes wrong with one route, the others are still checked before this raises.
+        Calling it again with the same picture then only does what is left."""
         ids = {"account_id": account_id, "camera": camera, "taken_ms": taken_ms}
         routes = [r for r in self.store.list_routes(account_id) if r.camera == camera]
         if not routes:
@@ -102,61 +116,57 @@ class ObstructionFinder:
         except UnreadablePicture as exc:
             log.warning("route not checked: a picture can't be read", extra={**ids, "reason": str(exc)})
             return []
-        watches = []
+        watches: list[RouteWatch] = []
+        failure: Exception | None = None
         for route in routes:
             try:
-                watch = self._check_route(route, picture, taken_ms, content)
-            except Exception:
+                if watch := self._check_route(route, picture, taken_ms, content):
+                    watches.append(watch)
+                    tell(watch)
+            except Exception as exc:
                 # One route's trouble must not keep the others from being checked.
                 log.exception("route check failed", extra={**ids, "route": route.route_id})
-                continue
-            if watch:
-                watches.append(watch)
+                failure = failure or exc
+        if failure:
+            raise failure
         return watches
 
     def _check_route(self, route: WalkingRoute, picture: Picture, taken_ms: int, content: bytes) -> RouteWatch | None:
         account_id, camera, route_id = route.account_id, route.camera, route.route_id
         ids = {"account_id": account_id, "camera": camera, "route": route_id, "taken_ms": taken_ms}
-        try:
-            result = self._compare(route, picture)
-        except UnreadablePicture as exc:
-            log.warning("route not checked: a picture can't be read", extra={**ids, "reason": str(exc)})
-            return None
-        if result is None:
-            log.error("route not checked: the approved picture is missing", extra=ids)
-            return None
-
+        result: Comparison | None = None
         looks: dict[str, Look] = {}
         for _ in range(5):  # two pictures can be processed at the same time
             old = self.store.get_watch(account_id, camera, route_id)
             version = old.version if old else 0
+            if old and old.route_version == route.version and old.last_ms == taken_ms:
+                # The same picture for two events, or this was cut off after saving. Only the rest is left.
+                return self._finish(route, old, ids)
             if old is None or old.route_version != route.version:
                 old = RouteWatch(account_id, camera, route.version, last_ms=route.taken_ms, route_id=route_id)
             if taken_ms <= old.last_ms:
-                # Ring returned the same picture for two events, or this one arrived late.
                 log.info("route not checked: a newer picture was already used", extra=ids)
                 return None
+            if result is None:
+                try:
+                    result = self._compare(route, picture)
+                except UnreadablePicture as exc:
+                    log.warning("route not checked: a picture can't be read", extra={**ids, "reason": str(exc)})
+                    return None
             lessons = self.store.list_lessons(account_id)
             new = self._update(old, result, picture, taken_ms, lessons)
             self._name(new, content, lessons, looks)
             if quieted := apply_lessons(new, lessons):
                 log.info("kept quiet: the resident said so before", extra={**ids, "things": len(quieted)})
             new.version = version + 1
+            if not self._is_current(route):
+                log.info("route not checked: the route was changed at the same moment", extra=ids)
+                return None
             if self.store.put_watch(new, expected_version=version):
                 break
         else:
-            log.warning("route not checked: too many pictures at once", extra=ids)
-            return None
+            raise RuntimeError("too many pictures at once")
 
-        self._keep_history(new)
-        if self.store.get_linked(account_id) is None:
-            # The resident removed ClearPath while this was running. Keep nothing.
-            self.store.delete_account(account_id)
-            return None
-        if not any(r.key == route.key for r in self.store.list_routes(account_id)):
-            # The resident removed the route while this was running.
-            forget_route(self.store, route, taken_ms)
-            return None
         log.info(
             "route checked",
             extra={
@@ -167,7 +177,44 @@ class ObstructionFinder:
                 "possible_obstructions": sum(bool(t.flagged_ms) for t in new.things),
             },
         )
-        return new
+        return self._finish(route, new, ids)
+
+    def _is_current(self, route: WalkingRoute) -> bool:
+        return any(r.key == route.key and r.version == route.version for r in self.store.list_routes(route.account_id))
+
+    def _finish(self, route: WalkingRoute, watch: RouteWatch, ids: dict) -> RouteWatch | None:
+        """Bring the history in line with what is being watched. None if there is nothing to tell
+        anyone, because a newer picture or a change of the route came in between."""
+        newer = False
+        for _ in range(5):
+            self._keep_history(watch)
+            if self.store.get_linked(route.account_id) is None:
+                # The resident removed ClearPath while this was running. Keep nothing.
+                self.store.delete_account(route.account_id)
+                return None
+            if not self._is_current(route):
+                self._undo(route, watch)
+                return None
+            latest = self.store.get_watch(route.account_id, route.camera, route.route_id)
+            if latest is None or latest.route_version != watch.route_version:
+                return None
+            if latest.version == watch.version:
+                if newer:
+                    log.info("a newer picture was checked at the same moment", extra=ids)
+                return None if newer else watch
+            # Whoever checked a newer picture tells people about it. But the history may have been
+            # written in the wrong order, so go over it once more with the newest.
+            newer = newer or latest.last_ms != watch.last_ms
+            watch = latest
+        raise RuntimeError("what is being watched kept changing")
+
+    def _undo(self, route: WalkingRoute, watch: RouteWatch) -> None:
+        """The resident changed or removed the route while a picture was being compared with the old one."""
+        now = [r for r in self.store.list_routes(route.account_id) if r.key == route.key]
+        if not now:
+            self.store.remove_route(route.account_id, route.camera, route.route_id)
+        mine = {watch.finding_id(t) for t in watch.things if t.flagged_ms}
+        end_findings(self.store, route, watch.last_ms, "restarted" if now else "removed", only=mine)
 
     def _name(self, watch: RouteWatch, content: bytes, lessons: list[Lesson], looks: dict[str, Look]) -> None:
         """Name the possible obstructions this picture shows. `looks` remembers what was found,
@@ -204,13 +251,16 @@ class ObstructionFinder:
         for finding in self.store.list_findings(watch.account_id):
             same_route = (finding.camera, finding.route_id) == (watch.camera, watch.route_id)
             if same_route and not finding.ended_ms and finding.id not in ids:
-                self.store.end_finding(watch.account_id, finding.id, watch.last_ms, "cleared")
+                # Not if a newer picture showed it again in the meantime.
+                self.store.end_finding(watch.account_id, finding.id, watch.last_ms, "cleared", seen_until=watch.last_ms)
 
-    def _compare(self, route: WalkingRoute, picture: Picture) -> Comparison | None:
+    def _compare(self, route: WalkingRoute, picture: Picture) -> Comparison:
         """Compare with every approved picture. Something is new only if none of them explains it."""
         content = self.images.get_reference(route.account_id, route.camera, route.taken_ms)
         if content is None:
-            return None
+            # The page asks the resident to choose a clear picture again.
+            log.error("the approved picture is missing", extra={"account_id": route.account_id, "camera": route.camera})
+            return Comparison("missing", (0, 0), None, [])
         first, mask = Picture(content), route_mask(route.points)
         results = [compare(first, picture, mask)]
         for taken_ms in route.also_clear:

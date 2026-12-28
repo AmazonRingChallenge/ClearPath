@@ -59,7 +59,12 @@ class World:
         return name.lower()
 
     def phone(self, person=RESIDENT_ID, **choices):
-        self.store.put_device(Device("jane", person, f"https://fcm.googleapis.com/{person}", "k", "a", "s", 0))
+        if person == RESIDENT_ID:
+            self.store.put_session("jane", "s", 10**9)
+        else:
+            self.store.put_family_session("jane", person, f"s-{person}", 10**9)
+        session = "s" if person == RESIDENT_ID else f"s-{person}"
+        self.store.put_device(Device("jane", person, f"https://fcm.googleapis.com/{person}", "k", "a", session, 0))
         old = self.store.get_notify("jane", person) or NotifySettings("jane", person)
         assert self.store.put_notify(replace(old, **choices))
 
@@ -445,8 +450,8 @@ def test_one_homes_trouble_does_not_stop_the_others(world, monkeypatch):
     world.store.linked = {"broken": TokenRecord("broken", "a", "r", 0, 0), **world.store.linked}
     world.phone(alerts=True)
     world.watch(world.thing())
-    original = world.reminders._home
-    monkeypatch.setattr(world.reminders, "_home", lambda a: 1 / 0 if a == "broken" else original(a))
+    original = world.reminders.for_home
+    monkeypatch.setattr(world.reminders, "for_home", lambda a: 1 / 0 if a == "broken" else original(a))
     assert world.reminders.run() == 2
     assert world.told() == ["resident"]
 
@@ -462,6 +467,8 @@ def test_the_schedule_reaches_the_reminders(monkeypatch):
         def run(self, seconds_left):
             return 7
 
+    monkeypatch.setattr(handlers, "_store", MemoryStore)
+    monkeypatch.setattr(handlers, "_queue", lambda: None)
     monkeypatch.setattr(handlers, "_reminders", lambda: Fake())
     assert handlers.worker_handler({"clearpath": "reminders"}, None) == {"homes": 7}
     monkeypatch.setattr(handlers, "_reminders", lambda: None)

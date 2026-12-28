@@ -5,6 +5,7 @@ import time
 from decimal import Decimal
 
 import pytest
+from helpers import remove
 from test_family import HALL, JPEG, STAIRS, act, make_finding, now_ms, only_home, turn_on
 from test_family import Home as FamilyHome
 from test_family import store as store  # noqa: F401  (a fixture)
@@ -50,6 +51,7 @@ def test_routes_and_findings_from_before_still_work(store, monkeypatch):  # noqa
     finding |= {"box": "[0.4, 0.5, 0.6, 0.7]", "ended": None, "ttl": Decimal(now // 1000 + 99999)}
     store.table.put_item(Item={**finding, "SK": "FINDING#5000-bf61ec4a"})
 
+    store.table.put_item(Item={**ids, "SK": "TOKEN", "status": "linked", "access_token": "a", "refresh_token": "r", "expires_at": 0, "updated_at": 0})
     home = Linked()
     home.store.__dict__.clear()
     home.store.__class__, home.store.__dict__ = type(store), store.__dict__
@@ -114,7 +116,9 @@ def test_a_broken_route_does_not_stop_the_others(two_routes, monkeypatch):
         return real(route, seen)
 
     monkeypatch.setattr(two_routes.finder, "_compare", compare)
-    assert [w.route_id for w in two_routes.see(1, picture(BOX))] == ["far"]
+    with pytest.raises(RuntimeError):  # so the first one is tried again
+        two_routes.see(1, picture(BOX))
+    assert two_routes.store.get_watch(ACCOUNT, CAMERA, "far") and not two_routes.store.get_watch(ACCOUNT, CAMERA, "1")
 
 
 def test_a_route_removed_during_a_check_stays_removed(two_routes, monkeypatch):
@@ -320,7 +324,7 @@ def test_turning_a_camera_off_deletes_what_it_had(store):  # noqa: F811
     [camera] = [c for c in margaret.get("/api/cameras").json()["cameras"] if c["id"] == HALL]
     assert camera["off"] and camera["pictures"] == []
     assert margaret.post("/api/camera", json={"camera": HALL, "off": False}).json()["off"] is False
-    store.delete_account("margaret")
+    remove(store, "margaret")
     assert store.list_cameras("margaret") == []
 
 
@@ -328,7 +332,7 @@ def test_no_pictures_are_fetched_from_a_camera_that_is_off():
     home = Watched()
     capture = capture_with(home.finder, home.store, home.images)
     home.store.put_camera(Camera(ACCOUNT, CAMERA, "Hall", off=True))
-    before = dict(home.images.images)
+    before: dict = {}  # and what it had before is gone
     assert capture.after_motion(ACCOUNT, CAMERA, START) is None and home.images.images == before
     # Turned off while the picture was on its way.
     home.store.put_camera(Camera(ACCOUNT, CAMERA, "Hall"))

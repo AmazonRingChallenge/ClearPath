@@ -225,3 +225,4 @@ __marimo__/
 # ClearPath
 cdk.out/
 ring-images/
+node_modules/
