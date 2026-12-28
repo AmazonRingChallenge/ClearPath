@@ -15,14 +15,18 @@ const URGENCY = ["attention", "problem", "setup", "waiting", "clear"]; // worst 
 
 const link = (text, href, className = "") => element("a", { className: `button ${className}`, href }, text);
 
+/** Where to go about a route that can't be checked. */
+const problemLink = (state, { camera, route }) =>
+  state.moved ? link(t("Update the route"), `${routeLink(camera, route)}&update=1`) : link(t("Go to the route"), "/routes");
+
 const routeLink = (camera, route) => `/routes#${new URLSearchParams({ camera: camera.id, route: route.id })}`;
 
-function hero(state) {
+function hero(state, place) {
   const words = element("div", {}, element("h1", {}, state.title), element("p", {}, state.text));
   const actions = {
     setup: () => link(t("Start setup"), "/setup"),
     attention: () => link(t("See where"), "#attention"),
-    problem: () => link(t("Go to the route"), "/routes"),
+    problem: () => problemLink(state, place),
   }[state.kind];
   if (actions) words.append(element("div", { className: "actions" }, actions()));
   return element("div", { className: "hero" }, element("img", { alt: "", src: `/static/scene-${SCENES[state.kind]}.svg` }), words);
@@ -176,7 +180,7 @@ function simpleHome(state, place) {
   });
   const found = place?.route.status?.obstructions[0];
   if (state.kind === "setup") parts.push(link(t("Start setup"), "/setup"));
-  else if (state.kind === "problem") parts.push(link(t("Go to the route"), "/routes"));
+  else if (state.kind === "problem") parts.push(problemLink(state, place));
   else if (found && !pictureOpen) {
     const open = () => {
       pictureOpen = true;
@@ -229,7 +233,7 @@ async function show() {
     return;
   }
 
-  const parts = [hero(state)];
+  const parts = [hero(state, first)];
   if (cleared) parts.push(element("p", { className: "note" }, t("The spot that was flagged looks clear again.")));
   const flagged = states.flatMap(({ camera, route }) =>
     (route.status?.obstructions ?? []).map((found) => attentionCard(camera, route, found, family)),

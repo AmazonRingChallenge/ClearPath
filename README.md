@@ -157,6 +157,23 @@ Limits to know about:
 - In a quiet hallway it can take hours to get 3 pictures.
 - The name can be wrong or missing; see below.
 
+### When the camera moves
+
+A nudge is lined up by itself (`MAX_SHIFT`). After a bigger move the route isn't checked, because the drawn shape no longer fits the floor. Then:
+
+- The home and route pages say so after 2 pictures in a row. The resident gets a phone notification once it has lasted for 3 pictures over 30 minutes (`reminders.camera_moved`), once per move, at most one a day and not at night. They can turn it off under Phone and reminders.
+- **Update the route** asks `GET /api/route/new-view`, which finds the route in a new picture (`new_view.py`). The resident sees it drawn, corrects it if needed, and confirms that the floor is empty. Nothing is saved before that, because a route in the wrong place would mean watching the wrong floor.
+
+`new_view.py` pairs up spots that look alike in the approved picture and the new one, finds the camera movement that explains most of them, and moves the corners the same way. Of the last 6 pictures it uses one from the newest view that is most like the others, so usually one without a person in it. It runs in the Api Lambda with numpy, and no picture leaves the account.
+
+How far it goes, measured on simulated moves only: one real Ring picture turned by computer, and drawn hallways. It hasn't been measured with a real camera that was really moved.
+
+- Turned in place, up to 40 degrees: found in all 64 tries, unless the route itself was out of the picture.
+- Carried less than 60 cm: found in 19 of 24. 60 cm to 1 m: 10 of 19. Further: 1 of 21. Nearly always when it wasn't found there is no suggestion, and the resident marks the route by hand. Once it was somewhat off.
+- A different room: 48 tries, never a suggestion.
+
+Pictures in night vision aren't suggested for a route approved in daylight. The extra clear pictures of the old view are dropped, so the resident adds new ones.
+
 ### Names, mistakes and habits
 
 **Names** (`naming.py`). When something is flagged, the worker also says what it looks like: "Possible obstruction: laundry basket". It uses a small network that Google trained on public pictures (ViT Ti/16, ImageNet-21k, Apache 2.0), cut down by `scripts/build_object_names.py` to `object_names.npz` (9.5 MB) and run in numpy. No picture leaves the account. It adds about 0.3 seconds and 120 MB of memory to a check that flags something. The names, and the words around them, are in `things.py`.

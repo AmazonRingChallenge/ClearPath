@@ -6,7 +6,7 @@ const DAY = 86_400_000;
 const PROBLEMS = {
   moved: {
     title: t("The camera may have moved"),
-    text: t("The view doesn't match your clear picture, so the route can't be checked. Put the camera back, or choose a new picture and mark the route again."),
+    text: t("The view doesn't match your clear picture, so the route can't be checked. Put the camera back, or update the route: ClearPath looks for it in a new picture, and you check it."),
   },
   night: {
     title: t("The light is too different to check"),
@@ -43,7 +43,7 @@ export function routeState(camera) {
     else if (what) title = t("{Thing} may be in the way", { Thing: sentence(what), thing: what });
     return { kind: "attention", title, text: checked, problem };
   }
-  if (problem) return { kind: "problem", title: problem.title, text: `${problem.text} ${checked}` };
+  if (problem) return { kind: "problem", moved: status.problem === "moved", title: problem.title, text: `${problem.text} ${checked}` };
   if (!status.checked_ms) return { kind: "waiting", title: t("Ready and waiting"), text: t("No picture has been checked yet.") };
   if (Date.now() - status.checked_ms > DAY) {
     return {

@@ -10,7 +10,9 @@ Obstruction detection is on: on December 25 it noticed the bed sitting in the wa
 
 The new look, history, email alerts and family access have been on staging since December 26.
 
-**Next step: Step 15**, one upload with everything built on December 27, then **Step 16**, the timer for reminders.
+Everything from December 27 (Steps 15 and 16) has been on staging since that evening, and phone notifications work on Jason's phone.
+
+**Next step: Step 17**, one upload so ClearPath can follow a camera that moved.
 
 Deadlines: fully working by **Feb 1, 2027** (internal target). Certified and live in the Ring Appstore by **Mar 1, 2027**, and still live on May 1, 2027.
 
@@ -35,8 +37,9 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 12 | New look, home and history | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. History starts from this upload | Done |
 | 13 | Email alerts | In SES (us-east-2), verify the address to send from and, in the sandbox, each address to send to. Inline policy `clearpath-staging-email` on the role: `ses:SendEmail`. New code zip, `CLEARPATH_EMAIL_FROM` and `CLEARPATH_BASE_URL` on `clearpath-staging-api` and `clearpath-staging-worker`. Then open `/alerts` | Done |
 | 14 | Family access and tasks | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. Emailed invitations and family alerts need step 13; without it, invitations are links the resident sends | Done |
-| 15 | Everything from December 27, with Spanish and the orange logo | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 42 MB, under the 50 MB limit for a direct upload | **Next** |
-| 16 | Reminder timer (EventBridge) | Schedule `cron(0/15 * * * ? *)` that runs `clearpath-staging-worker` with the input `{"clearpath": "reminders"}`. Without it there is no bedtime check, weekly summary or next family turn. Do step 15 first | Not started |
+| 15 | Everything from December 27, with Spanish and the orange logo | New code zip on `clearpath-staging-worker` and `clearpath-staging-api`. No new settings or permissions. The zip is about 42 MB, under the 50 MB limit for a direct upload | Done |
+| 16 | Reminder timer (EventBridge) | Schedule `cron(0/15 * * * ? *)` that runs `clearpath-staging-worker` with the input `{"clearpath": "reminders"}`. Without it there is no bedtime check, weekly summary or next family turn. Do step 15 first | Done |
+| 17 | Following a moved camera | New code zip on `clearpath-staging-api` and `clearpath-staging-worker`, right after each other. No new settings or permissions | **Next** |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -78,6 +81,7 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Several routes per camera, named cameras, turning a camera off | Built and tested, not yet on staging |
 | Object names, "This was wrong", habit tips | Built and tested, not yet on staging or on the real camera |
 | Several homes in one view for a helper | Built and tested, not yet on staging |
+| After the camera moves: phone notification, and the route found again in a new picture for the resident to confirm | Built and tested on simulated moves, not yet on staging or with a camera that was really moved |
 | Spanish for the pages, emails and notifications, ready for more languages | Built and tested, not yet on staging. Not yet read by a native speaker |
 
 ## Ring developer app
@@ -102,6 +106,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-27 | When the camera moves, ClearPath notifies the resident and finds the route in the new view for them to confirm. |
 | 2026-12-27 | Spanish added everywhere, and all December features put together for one pull request and one upload. |
 | 2026-12-27 | Object names, "This was wrong" and habit tips built, on one branch with the other December features. |
 | 2026-12-27 | Phone notifications, bedtime check, weekly summary and family turns built. |

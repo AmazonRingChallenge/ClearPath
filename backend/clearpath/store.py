@@ -139,6 +139,7 @@ class RouteWatch:
     checked_ms: int = 0  # the newest one that could be compared
     problem: str | None = None  # why the newest one couldn't be: moved, night, dark
     problem_count: int = 0
+    problem_since_ms: int = 0  # the first of those pictures in a row
     things: list[WatchedThing] = field(default_factory=list)
     version: int = 0  # for conditional writes
     route_id: str = FIRST_ROUTE
@@ -274,8 +275,11 @@ class NotifySettings:
     bedtime: bool = False
     bedtime_at: int = 21 * 60  # minutes after midnight
     weekly: bool = False
+    moved: bool = True  # the camera moved, so the route can't be checked. Only the resident gets this
     alert_sent_at: int = 0  # epoch seconds
     alerted: dict[str, int] = field(default_factory=dict)  # as in AlertSettings, for notifications
+    moved_sent_at: int = 0
+    moved_told: dict[str, str] = field(default_factory=dict)  # route key -> which time it moved (reminders.moved_time)
     bedtime_day: str = ""  # the last date it went out, where they are
     weekly_day: str = ""
     weekly_email_at: int = 0  # epoch seconds

@@ -240,10 +240,11 @@ def test_pictures_that_cannot_be_compared_change_nothing(home):
         home.see(minute, picture(**change))
     watch = home.store.get_watch(ACCOUNT, CAMERA)
     assert (watch.problem, watch.problem_count, watch.checked_ms) == ("moved", 2, START + 15 * MINUTE)
+    assert watch.problem_since_ms == START + 21 * MINUTE
     assert len(home.flagged) == 1
     home.see(30, picture())
     watch = home.store.get_watch(ACCOUNT, CAMERA)
-    assert watch.problem is None and watch.things == []
+    assert watch.problem is None and watch.problem_since_ms == 0 and watch.things == []
 
 
 def test_repeated_and_late_pictures_are_skipped(home):

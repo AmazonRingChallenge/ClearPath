@@ -89,6 +89,13 @@ def test_choices_are_kept_when_a_second_device_is_added(home):
     assert again["alerts"] is False and len(again["devices"]) == 2
 
 
+def test_the_camera_moved_message_is_on_until_turned_off(home):
+    jane = home.resident()
+    assert jane.get("/api/notifications").json()["moved"] is True
+    assert jane.put("/api/notifications", json={**CHOICES, "moved": False}).json()["moved"] is False
+    assert jane.put("/api/notifications", json=CHOICES).json()["moved"] is False  # a page from before this existed
+
+
 def test_strange_input_is_refused(home):
     jane = home.resident()
     bad = [{"endpoint": "https://169.254.169.254/"}, {"p256dh": "AAAA"}, {"auth": "x"}]

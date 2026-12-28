@@ -6,6 +6,7 @@
   POST /api/camera      rename a camera, or turn it off or on
   GET  /api/picture     one saved picture
   GET  /api/reference   an approved picture
+  GET  /api/route/new-view  after the camera moved: a new picture, and where the route is in it
   PUT  /api/route       approve a picture and save the route drawn on it, new or changed
   POST /api/route/name  rename a route
   POST /api/route/remove
@@ -32,8 +33,10 @@ from pydantic import BaseModel, Field
 
 from .family import clean_name
 from .i18n import t
+from .detection import UnreadablePicture
 from .images import ImageStore
 from .limits import limits_for
+from .new_view import Scene, suggest, where_now
 from .pages import NAV, PRIVATE, load, render, signed_out
 from .places import DEFAULT_ROUTE, Places, forget_route, shown
 from .sessions import Session, current_session, renew, session_required, sign_out
@@ -316,6 +319,35 @@ def create_router(store: Store, images: ImageStore | None) -> APIRouter:
     @router.get("/api/reference")
     def reference(session: SignedIn, images: Images, camera: str, taken_ms: int) -> Response:
         return jpeg(images.get_reference(session.account.account_id, _check_camera(camera), taken_ms))
+
+    @router.get("/api/route/new-view")
+    def new_view(
+        session: SignedIn, images: Images, response: Response, camera: str, route: str = FIRST_ROUTE, taken_ms: int | None = None
+    ) -> dict:
+        """Without `taken_ms`, ClearPath also picks the picture. Changes nothing: the resident looks
+        at it and saves it as any other route. `points` is null when ClearPath can't tell."""
+        response.headers.update(PRIVATE)
+        account_id = session.account.account_id
+        current = find_route(account_id, WhichRoute(camera=camera, route=route))
+        approved = images.get_reference(account_id, camera, current.taken_ms)
+        found = None
+        try:
+            if approved and taken_ms is not None:
+                content = images.get_picture(account_id, camera, taken_ms)
+                points = where_now(Scene(approved), content, current.points) if content else None
+                found = (taken_ms, points) if points else None
+            elif approved:
+                watch = store.get_watch(account_id, camera, route)
+                # Pictures up to the last one that could be compared still show the old view.
+                since = max(current.taken_ms, watch.checked_ms if watch and watch.route_version == current.version else 0)
+                times = sorted((ms for c, ms in images.list_pictures(account_id) if c == camera and ms > since), reverse=True)
+                found = suggest(approved, current.points, times, lambda ms: images.get_picture(account_id, camera, ms))
+        except UnreadablePicture as exc:
+            log.warning("route not found in the new view: a picture can't be read", extra={"camera": camera, "reason": str(exc)})
+        if found and route_problem(found[1]):
+            found = None
+        log.info("looked for the route in a new view", extra={"account_id": account_id, "camera": camera, "found": bool(found)})
+        return {"taken_ms": found[0], "points": found[1]} if found else {"taken_ms": taken_ms, "points": None}
 
     @router.put("/api/route", dependencies=[Depends(require_json)])
     def save_route(session: SignedIn, images: Images, body: RouteInput) -> dict:
