@@ -63,8 +63,8 @@ def email_link(base_url: str, path: str, settings: AlertSettings) -> str:
 
 
 def news(watch: RouteWatch, told_ms: int) -> list[WatchedThing]:
-    """Possible obstructions the newest picture shows, flagged since `told_ms`."""
-    return [t for t in watch.things if t.flagged_ms > told_ms and t.seen_ms == watch.last_ms]
+    """Possible obstructions the newest picture shows, flagged since `told_ms`. Not what the AI doubts."""
+    return [t for t in watch.things if t.news_ms > told_ms and t.seen_ms == watch.last_ms and not t.doubted]
 
 
 def weekly_email_today(store: Store, account_id: str, person: str, now: int) -> bool:
@@ -185,7 +185,7 @@ def _tell_member(store: Store, emails: EmailSender, base_url: str, member_id: st
     if not emails.send(email):
         metrics.count("AlertsNotSent")
         return False
-    alerted = {**member.alerted, watch.key: max(t.flagged_ms for t in things)}
+    alerted = {**member.alerted, watch.key: max(t.news_ms for t in things)}
     store.update_member(watch.account_id, member_id, alert_sent_at=now, alerted=alerted)
     log.info("family alert sent", extra=ids)
     return True
@@ -254,7 +254,7 @@ class ObstructionAlerts:
             if not self.emails.send(email):
                 metrics.count("AlertsNotSent")
                 return False
-            self._remember(watch, max(t.flagged_ms for t in things), now)
+            self._remember(watch, max(t.news_ms for t in things), now)
         log.info("alert sent", extra={**ids, "things": len(things)})
         return True
 

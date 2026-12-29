@@ -16,6 +16,7 @@ that keeps failing ends up in the dead-letter queue, where an alarm sees it.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -157,7 +158,7 @@ class ImageCapture:
             return None
         log.info("image captured", extra=details)
         try:
-            self._check(account_id, camera, taken_ms, image.content)
+            self._check(account_id, camera, taken_ms, image.content, seconds_left)
         except Exception:
             # The picture is saved. Raising would fetch it again, so only the comparison is repeated.
             log.exception("route check failed; it will be tried again", extra=ids)
@@ -170,7 +171,9 @@ class ImageCapture:
             return None
         return key
 
-    def check_again(self, account_id: str, camera: str, taken_ms: int) -> None:
+    def check_again(
+        self, account_id: str, camera: str, taken_ms: int, seconds_left: Callable[[], float] = lambda: math.inf
+    ) -> None:
         """Raises if it fails again, so the queue keeps trying."""
         if self.images is None or permission(self.store, account_id, camera, self.now()) is None:
             return
@@ -178,9 +181,11 @@ class ImageCapture:
         if content is None:
             log.info("not checked again: the picture has been deleted", extra={"account_id": account_id})
             return
-        self._check(account_id, camera, taken_ms, content)
+        self._check(account_id, camera, taken_ms, content, seconds_left)
 
-    def _check(self, account_id: str, camera: str, taken_ms: int, content: bytes) -> None:
+    def _check(
+        self, account_id: str, camera: str, taken_ms: int, content: bytes, seconds_left: Callable[[], float]
+    ) -> None:
         if self.finder is None:
             return
 
@@ -189,7 +194,7 @@ class ImageCapture:
                 self.alerts.after_check(watch)
 
         try:
-            self.finder.check(account_id, camera, taken_ms, content, tell)
+            self.finder.check(account_id, camera, taken_ms, content, tell, seconds_left)
         except Exception:
             metrics.count("ChecksFailed")
             raise

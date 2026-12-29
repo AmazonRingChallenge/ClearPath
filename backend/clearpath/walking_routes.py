@@ -162,7 +162,7 @@ def _status(route: WalkingRoute, watch: RouteWatch | None, pictures: list[int]) 
     if current is None:
         return {"behind": True, "checked_ms": None, "problem": None, "obstructions": [], "watching": 0} if behind else None
     problem = watch.problem if watch.problem != "moved" or watch.problem_count >= MOVED_AFTER else None
-    flagged = [t for t in watch.things if t.flagged_ms]
+    flagged = [t for t in watch.things if t.flagged_ms and not t.doubted]
     return {
         "behind": behind,
         "checked_ms": watch.checked_ms or None,
@@ -180,7 +180,8 @@ def _status(route: WalkingRoute, watch: RouteWatch | None, pictures: list[int]) 
             for t in flagged
         ],
         "glare_gone": watch.glare_gone and not problem,
-        "watching": sum(not t.flagged_ms and not t.quiet for t in watch.things),
+        "doubted": sum(t.doubted for t in watch.things),  # the AI saw nothing there; they are in the history
+        "watching": sum(not t.flagged_ms and not t.quiet and not t.faint for t in watch.things),
     }
 
 

@@ -87,5 +87,8 @@ export function routeState(camera) {
     ? ` ${t("Something new was in view. If it's still there in later pictures, ClearPath will let you know here.")}`
     : "";
   const glare = status.glare_gone ? ` ${GLARE_GONE}` : "";
-  return { kind: "clear", title: status.watching ? t("Nothing flagged right now") : t("Your route looks clear"), text: checked + watching + glare };
+  // Never "looks clear" while ClearPath and the AI disagree.
+  const doubted = status.doubted ? ` ${t("ClearPath noticed something, but the AI check saw nothing there. The picture is in History.")}` : "";
+  const title = status.watching || status.doubted ? t("Nothing flagged right now") : t("Your route looks clear");
+  return { kind: "clear", title, text: checked + watching + doubted + glare };
 }

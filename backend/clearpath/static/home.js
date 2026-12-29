@@ -194,7 +194,7 @@ function overall(states) {
   }
   if (state.kind === "clear") {
     const oldest = Math.min(...states.map((s) => s.route.status.checked_ms));
-    const watching = states.some((s) => s.route.status.watching);
+    const watching = states.some((s) => s.route.status.watching || s.route.status.doubted);
     return { ...state, title: watching ? t("Nothing flagged right now") : t("Your routes look clear"), text: t("All checked since {when}.", { when: when(oldest) }) };
   }
   return { ...state, text: `${route.where}. ${state.text}` };
@@ -252,7 +252,7 @@ function recent(findings) {
       {},
       icon(thingIcon(f)),
       element("strong", {}, thing(f)),
-      element("span", { className: f.ended ? "" : "open" }, f.ended ? ENDED[f.ended] : t("Still there")),
+      element("span", { className: f.ended || f.doubted ? "" : "open" }, f.doubted && f.ended !== "dismissed" ? t("Probably nothing") : f.ended ? ENDED[f.ended] : t("Still there")),
       element("span", { className: "hint" }, [f.where, briefly(f.flagged_ms)].filter(Boolean).join(" · ")),
     ),
   );

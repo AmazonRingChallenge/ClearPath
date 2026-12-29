@@ -394,12 +394,12 @@ def create_router(
                     "task": task_json(family.task_view(f, tasks.get(f.id), ids), member, members),
                 }
                 for f in findings
-                if not f.ended_ms
+                if not f.ended_ms and not f.doubted
             ],
             "cleared": [
                 {"first_ms": f.first_ms, "ended_ms": f.ended_ms, "where": places.where(f.camera, f.route_id)}
                 for f in findings
-                if f.ended_ms > since and f.ended in ("cleared", "dismissed")
+                if f.ended_ms > since and f.ended in ("cleared", "dismissed") and not f.doubted
             ],
         }
 

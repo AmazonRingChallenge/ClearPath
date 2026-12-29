@@ -166,6 +166,8 @@ def test_every_page_but_home_has_a_way_back(home):
     for link in pages.NAV[1:]:
         assert back(jane.get(link.href)) == "/", link.href
     for link in pages.SETTINGS:
+        if link.href == "/ai":
+            continue  # only there when a model is set up (test_ai_check.py)
         page = jane.get(link.href)
         assert back(page) == "/settings" and "Back to Settings" in page.text, link.href
     assert back(jane.get("/week")) == back(jane.get("/device-code")) == "/notifications"

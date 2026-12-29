@@ -101,7 +101,7 @@ class Turns:
             return False
         if not self.hours:
             return True
-        waited = waking_seconds(thing.flagged_ms // 1000, self.now, self.zone)
+        waited = waking_seconds(thing.news_ms // 1000, self.now, self.zone)
         return waited >= self._place(member, watch.camera) * self.hours * 3600
 
     def passed_on(self, member: Member, watches: list[RouteWatch]) -> bool:

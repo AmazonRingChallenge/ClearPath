@@ -89,6 +89,7 @@ SETTINGS = [
     Link("notifications", "/notifications", later("Phone and reminders"), "history", later("Notifications, bedtime check, weekly summary, family turns")),
     Link("family", "/family", later("Family"), "family", later("People who can help keep the route clear")),
     Link("learned", "/learned", later("What ClearPath has learned"), "check", later("Mistakes you pointed out, and how to undo them")),
+    Link("ai", "/ai", later("AI check"), "check", later("A second look before ClearPath alerts you")),
     Link("display", "/display", later("Display"), "display", later("Language, text size, light or dark, and simple view")),
     Link("install", "/install", later("Put ClearPath on your phone"), "phone", later("Open it from your home screen, like any app")),
     Link("delete", "/account/delete", later("Delete account"), "account", later("Remove ClearPath and everything it has saved")),

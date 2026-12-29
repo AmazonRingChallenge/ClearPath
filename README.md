@@ -318,6 +318,8 @@ aws secretsmanager put-secret-value --secret-id clearpath/staging/ring \
 
 Copy the four URL outputs into the Ring Developer Portal's **Account linking** form (and the webhook URL into its webhook field), add your Ring account as a test user, and connect ClearPath from the Ring app.
 
+Add `-c aiModel=us.anthropic.claude-haiku-5-5` for the AI check (`ai_check.py`): it lets the worker use that model on Amazon Bedrock, and shows the choice in Settings. Without it there is no AI check.
+
 Use `-c stage=prod` for a production stack. In prod the table can't be deleted by accident and point-in-time recovery is on. It also needs `baseUrl`, `emailFrom`, `alarmEmail`, `supportEmail`, `operator` and `policyDate`, each with `-c name=value`, and refuses to be built without them.
 
 The staging that is running was made by hand in the console, with the same names. Don't deploy `ClearPath-staging` into that account and region: the names would clash.

@@ -50,7 +50,7 @@ def handle_event(
 ) -> None:
     kind = (payload.get("data") or {}).get("type") if isinstance(payload, dict) else None
     if kind in (FINISH_DELETION, CHECK_PICTURE, REMINDERS, REFRESH):  # Ring's types never look like ours
-        _own_job(payload, store, capture, reminders, ring)
+        _own_job(payload, store, capture, reminders, ring, seconds_left)
         return
     try:
         check_event(payload)
@@ -144,6 +144,7 @@ def _own_job(
     capture: ImageCapture | None,
     reminders: Reminders | None,
     ring: RingClient | None,
+    seconds_left: Callable[[], float],
 ) -> None:
     kind, attrs, account_id = payload["data"]["type"], payload["data"]["attributes"], payload["meta"]["account_id"]
     if kind == FINISH_DELETION:
@@ -152,7 +153,7 @@ def _own_job(
         delete_everything(store, images, account_id, reference=attrs["reference"], source="clearpath")
     elif kind == CHECK_PICTURE:
         if capture:
-            capture.check_again(account_id, attrs["camera"], attrs["taken_ms"])
+            capture.check_again(account_id, attrs["camera"], attrs["taken_ms"], seconds_left)
     elif kind == REMINDERS:
         if reminders is None:
             return

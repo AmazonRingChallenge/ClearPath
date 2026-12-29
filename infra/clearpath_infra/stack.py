@@ -219,6 +219,25 @@ class ClearPathStack(Stack):
                     )
                 )
 
+        # The AI check, only with -c aiModel=us.anthropic.claude-haiku-5-5. "us." models answer from any of these regions.
+        if ai_model := self.node.try_get_context("aiModel"):
+            if not ai_model.startswith("us."):
+                raise SystemExit("aiModel must start with us., because the privacy policy says pictures stay in the United States")
+            for f in (api_fn, worker_fn):
+                f.add_environment("CLEARPATH_AI_MODEL", ai_model)
+            worker_fn.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["bedrock:InvokeModel"],
+                    resources=[
+                        self.format_arn(service="bedrock", resource="inference-profile", resource_name=ai_model),
+                        *(
+                            f"arn:aws:bedrock:{region}::foundation-model/{ai_model.removeprefix('us.')}"
+                            for region in ("us-east-1", "us-east-2", "us-west-2")
+                        ),
+                    ],
+                )
+            )
+
         worker_fn.add_event_source(
             # One at a time, so that a slow picture doesn't hold up someone else's.
             sources.SqsEventSource(events_queue, batch_size=1, max_concurrency=10, report_batch_item_failures=True)
