@@ -13,6 +13,9 @@ picture had none, so that is what this looks for:
   3. group them, and drop groups that are too small for the width of the route there
   4. drop groups where the floor's own pattern still shows through (shadow or light)
 
+Shiny floors need one more step. If the approved picture was taken with a door open, its glare can hide
+the floorboards. Close the door, and the bare boards themselves look new. without_bare_floor() handles that.
+
 Masks are grids of CELL-pixel squares, lined up with the approved picture.
 """
 
@@ -40,6 +43,16 @@ MIN_CELLS_WIDE, MIN_CELLS_HIGH, MIN_CELLS = 3, 2, 8
 # Change in the log ratio of two colour channels. Light changes it a little, other materials a lot.
 SAME_TINT, OTHER_TINT = 0.04, 0.3
 FLOOR_SHOWS_THROUGH, FLOOR_PARTLY_SHOWS = 0.55, 0.3  # correlation with the approved picture's floor pattern
+
+# Glare in the approved picture that is gone from the new one, and what bare floor looks like then.
+GLARE = 5.2  # log brightness at which a floor shines so much that its pattern may be gone
+GLARE_SHARE = 0.04  # of the route
+GLARE_GONE = 0.3  # how much darker, in logs, those spots must be now
+MOSTLY_DIFFERENT = 0.45  # share of a new thing that isn't floor, from which all of it stays
+BOARDS_MATCH = 0.35  # correlation of the floor's pattern in a small patch
+COLOURED_FLOOR = 0.25  # a floor greyer than this has no colour to go by
+FLOOR_TINT = (0.5, 1.9)  # how much paler or deeper than the rest of the floor light can make it look
+OTHER_HUE = 0.25  # as OTHER_TINT, but across the line from grey to the floor's colour; double where glare was
 SAME_THING = 0.6  # correlation between two pictures of the same spot
 
 
@@ -85,6 +98,7 @@ class Comparison:
     shift: tuple[int, int] = (0, 0)  # how far the view moved (down, right), in working pixels
     changed: np.ndarray | None = None  # every cell with something new
     objects: list[np.ndarray] | None = None  # one mask for each new thing big enough to matter
+    bare: np.ndarray | None = None  # cells that looked new, but turned out to be bare floor
 
 
 # ── Small image tools ──────────────────────────────────────────────────────
@@ -240,6 +254,67 @@ def _big_enough(mask: np.ndarray, route: np.ndarray) -> bool:
     # Far away, both the route and the object look smaller, so compare the two where it stands.
     route_width = route[rows[-1]].sum()
     return wide >= max(MIN_CELLS_WIDE, MIN_WIDTH_SHARE * route_width) and high >= MIN_CELLS_HIGH
+
+
+def without_bare_floor(reference: Picture, current: Picture, result: Comparison, route: np.ndarray) -> Comparison:
+    """Take the bare floor out of what looks new, if glare in the approved picture has gone.
+
+    What's left must differ from the floor in colour and pattern. That misses some wood-coloured things on
+    a wooden floor, so it's only for this one case, and an approved picture in the new light avoids it."""
+    if result.problem or not result.changed.any() or min(reference.colour, current.colour) < COLOURLESS:
+        return result
+    inside, shift = _shrink(route, 1), result.shift
+    before, light = _cells(reference.light), _cells(current.shifted(current.light, shift))
+    glare = inside & (before > GLARE)
+    if glare.sum() < GLARE_SHARE * inside.sum() or np.median((before - light)[glare]) < GLARE_GONE:
+        return result
+    rest = inside & ~_grow(result.changed, 1)
+    if rest.sum() < inside.sum() / 5:
+        return result  # too little floor in view to know what it looks like
+    tint = current.shifted(current.tint, shift)
+    usual = np.median(tint[:, _pixels(rest)], axis=1)
+    strength = float(np.hypot(*usual))
+    if strength < COLOURED_FLOOR:
+        return result
+    # Light makes a floor look paler or deeper, which is along the line from grey to its colour.
+    along, across = usual / strength, np.array([-usual[1], usual[0]]) / strength
+    smooth = np.stack([_cells(_blur(channel, 2.0)) for channel in tint])
+    depth, off = np.tensordot(along, smooth, 1) / strength, np.abs(np.tensordot(across, smooth, 1))
+    floor = (depth > FLOOR_TINT[0]) & (depth < FLOOR_TINT[1]) & (off < np.where(before > GLARE, 2 * OTHER_HUE, OTHER_HUE))
+    floor |= _local_match(reference.pattern, current, shift) > BOARDS_MATCH
+
+    left = np.zeros(GRID, dtype=bool)
+    for group in _groups(result.changed):
+        different = group & ~floor
+        if different.sum() < MOSTLY_DIFFERENT * group.sum():
+            different &= _grow(_shrink(different, 1), 1)  # drop threads between the boards
+            left |= different
+        else:
+            left |= group
+    changed, objects = np.zeros(GRID, dtype=bool), []
+    for part in _groups(_shrink(_grow(left, 2), 2) & result.changed | left):
+        filled = _filled(part) & result.changed
+        if filled.sum() < MIN_CELLS:
+            continue
+        changed |= filled
+        if _big_enough(filled, route):
+            objects.append(filled)
+    return Comparison(None, shift, changed, objects, result.changed & ~changed)
+
+
+def _local_match(pattern: np.ndarray, current: Picture, shift: tuple[int, int]) -> np.ndarray:
+    """For each cell, the correlation between the floor's pattern before and now in a small patch around it."""
+
+    def patch(a: np.ndarray) -> np.ndarray:
+        return _cells(_blur(a.mean(axis=0), 4.0))
+
+    before, best = patch(pattern**2), np.full(GRID, -1.0)
+    for dy in (-1, 0, 1):  # the pictures may line up a little differently
+        for dx in (-1, 0, 1):
+            nudged = (int(np.clip(shift[0] + dy, -MAX_SHIFT, MAX_SHIFT)), int(np.clip(shift[1] + dx, -MAX_SHIFT, MAX_SHIFT)))
+            now = current.shifted(current.pattern, nudged)
+            best = np.maximum(best, patch(pattern * now) / np.sqrt(before * patch(now**2) + 1e-9))
+    return best
 
 
 def _pattern_match(before: np.ndarray, after: np.ndarray) -> float:

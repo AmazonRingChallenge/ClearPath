@@ -192,6 +192,8 @@ class RouteWatch:
     things: list[WatchedThing] = field(default_factory=list)
     version: int = 0  # for conditional writes
     route_id: str = FIRST_ROUTE
+    # Glare in the approved picture was gone from the newest one, so wood on a wooden floor may be missed.
+    glare_gone: bool = False
 
     @property
     def key(self) -> str:

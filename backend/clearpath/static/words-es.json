@@ -507,6 +507,7 @@
   "The view doesn't match your clear picture, so the route can't be checked. Put the camera back, or update the route: ClearPath looks for it in a new picture, and you check it.": "Lo que se ve no coincide con su foto de la ruta despejada, así que no se puede revisar la ruta. Vuelva a poner la cámara en su lugar, o actualice la ruta: ClearPath la busca en una foto nueva y usted la comprueba.",
   "The light is too different to check": "La luz es demasiado distinta para revisar",
   "The newest picture was taken in different light, such as night vision. Add a clear picture taken in that light and ClearPath can check then too.": "La foto más reciente se tomó con otra luz, como la visión nocturna. Agregue una foto de la ruta despejada con esa luz y ClearPath también podrá revisar entonces.",
+  "Light was shining on the floor in your clear picture, and now it isn't. Until you add a clear picture in this light, ClearPath may miss things the color of the floor.": "En su foto despejada, la luz brillaba en el piso y ahora no. Hasta que agregue una foto despejada con esta luz, ClearPath puede pasar por alto cosas del color del piso.",
   "Your clear picture is missing": "Falta su imagen despejada",
   "ClearPath has nothing to compare new pictures with, so the route isn't being checked. Choose a new clear picture for it.": "ClearPath no tiene con qué comparar las imágenes nuevas, así que la ruta no se está revisando. Elija una nueva imagen despejada.",
   "It was too dark to check": "Estaba demasiado oscuro para revisar",

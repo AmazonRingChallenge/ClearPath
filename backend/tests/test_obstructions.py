@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from clearpath import detection
 from clearpath.capture import ImageCapture
-from clearpath.detection import Picture, compare, route_mask
+from clearpath.detection import Picture, compare, route_mask, without_bare_floor
 from clearpath.events import MemoryEventQueue
 from clearpath.images import MemoryImageStore, image_key
 from clearpath.obstructions import ObstructionFinder
@@ -54,8 +54,30 @@ def room() -> Image.Image:
 ROOM = room()
 
 
-def picture(*things, color=(70, 95, 150), light=1.0, warm=1.0, shift=(0, 0), grey=False, person=None, shadow=None) -> bytes:
-    image = ROOM.copy()
+def with_boards() -> Image.Image:
+    """The same room with clear gaps between short boards, like parquet."""
+    lines = Image.new("L", (1280, 720), 0)
+    draw = ImageDraw.Draw(lines)
+    for i in range(1, 24):
+        draw.line([(500 + i * 280 / 24, 290), (i * 1280 / 24, 720)], fill=255, width=3)
+    for i, y in enumerate(range(310, 720, 24)):
+        for x in range(i % 2 * 45, 1280, 90):
+            draw.line([(x, y), (x + 45, y)], fill=255, width=3)
+    floor = Image.new("L", lines.size, 0)
+    ImageDraw.Draw(floor).polygon([(500, 290), (780, 290), (1280, 720), (0, 720)], fill=255)
+    dark = np.asarray(lines, dtype=np.float32) * (np.asarray(floor) > 0) / 255 * 0.45
+    return Image.fromarray((np.asarray(ROOM) * (1 - dark[..., None])).astype(np.uint8))
+
+
+BOARDS = with_boards()
+_y, _x = np.mgrid[0:720, 0:1280]
+SHINE = (420 * np.exp(-(((_x - 680) / 130) ** 2) - ((_y - 520) / 110) ** 2))[..., None].astype(np.float32)
+
+
+def picture(
+    *things, color=(70, 95, 150), light=1.0, warm=1.0, shift=(0, 0), grey=False, person=None, shadow=None, boards=False, glare=False
+) -> bytes:
+    image = BOARDS.copy() if boards else ROOM.copy()
     draw = ImageDraw.Draw(image)
     for left, top, right, bottom in things:
         draw.rectangle([left, top, right, bottom], fill=color)
@@ -73,6 +95,8 @@ def picture(*things, color=(70, 95, 150), light=1.0, warm=1.0, shift=(0, 0), gre
     pixels = np.asarray(image, dtype=np.float32) * light * np.array([warm, 1, 1 / warm])
     if grey:
         pixels = np.repeat(pixels.mean(axis=2, keepdims=True), 3, axis=2)
+    if glare:  # the floor shines: white light on top, too bright for the camera in the middle
+        pixels += SHINE
     pixels += np.random.default_rng(int(light * 100) + shift[0]).normal(0, 2, pixels.shape)
     out = io.BytesIO()
     Image.fromarray(pixels.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=80)
@@ -142,6 +166,43 @@ def test_a_different_view_counts_as_moved():
     out = io.BytesIO()
     other.save(out, "JPEG")
     assert look(out.getvalue()).problem == "moved"
+
+
+SHINY = picture(boards=True, glare=True)
+
+
+def look_without_glare(content: bytes, reference: bytes = SHINY):
+    first, now, mask = Picture(reference), Picture(content), route_mask(ROUTE)
+    return without_bare_floor(first, now, compare(first, now, mask), mask)
+
+
+@pytest.mark.parametrize("change", [{}, {"light": 0.7}, {"warm": 1.1}])
+def test_bare_boards_are_not_a_thing_when_glare_goes_away(change):
+    """Jason's camera: the clear picture was taken with the door open, and then the door was closed."""
+    bare = picture(boards=True, **change)
+    assert look(bare, SHINY).objects  # what it looks like without the extra step
+    result = look_without_glare(bare)
+    assert result.objects == [] and result.bare is not None and result.bare.any()
+
+
+@pytest.mark.parametrize("color", [(70, 95, 150), (225, 222, 215), (30, 30, 34)])
+def test_a_thing_is_still_found_when_glare_goes_away(color):
+    result = look_without_glare(picture((600, 440, 740, 560), color=color, boards=True))
+    assert result.objects
+    left, top, right, bottom = detection.box(max(result.objects, key=np.sum), result.shift)
+    assert left * 1280 < 640 and right * 1280 > 700 and top * 720 < 480 and bottom * 720 > 520
+
+
+def test_something_low_at_the_edge_of_the_picture_is_kept_when_glare_goes_away():
+    result = look_without_glare(picture((330, 670, 480, 720), color=(30, 30, 34), boards=True))
+    [thing] = result.objects
+    assert detection.box(thing, result.shift)[0] * 1280 == pytest.approx(330, abs=20)
+
+
+def test_the_glare_step_changes_nothing_in_the_same_light():
+    first, now, mask = Picture(SHINY), Picture(picture(BOX, color=(150, 85, 40), boards=True, glare=True)), route_mask(ROUTE)
+    result = compare(first, now, mask)
+    assert without_bare_floor(first, now, result, mask) is result
 
 
 def test_night_pictures_work_against_a_night_picture():
@@ -286,6 +347,27 @@ def test_another_approved_picture_explains_different_light(home):
     home.see(30, picture(BOX, SHOE))
     [thing] = home.things
     assert thing.box[1] * 720 == pytest.approx(SHOE[1], abs=20)
+
+
+def test_a_false_alarm_about_bare_floor_goes_away_and_the_page_hears_why(home, monkeypatch):
+    home.images.put_reference(ACCOUNT, CAMERA, START, SHINY)
+    with monkeypatch.context() as before:
+        before.setattr("clearpath.obstructions.without_bare_floor", lambda first, now, result, mask: result)
+        for minute in (1, 8, 15):
+            home.see(minute, picture(boards=True))
+        assert home.flagged and not home.store.get_watch(ACCOUNT, CAMERA).glare_gone
+    home.see(20, picture(boards=True))
+    assert home.things == [] and home.store.get_watch(ACCOUNT, CAMERA).glare_gone
+    assert all(f.ended_ms for f in home.store.list_findings(ACCOUNT))
+
+
+def test_a_clear_picture_in_the_new_light_finds_even_wood_on_wood(home):
+    home.images.put_reference(ACCOUNT, CAMERA, START, SHINY)
+    home.images.put_reference(ACCOUNT, CAMERA, START + 1, picture(boards=True))
+    home.store.put_route(WalkingRoute(ACCOUNT, CAMERA, START, ROUTE, 2, also_clear=[START + 1]))
+    for minute in (1, 8, 15):
+        home.see(minute, picture(BOX, color=(150, 85, 40), boards=True))
+    assert len(home.flagged) == 1 and not home.store.get_watch(ACCOUNT, CAMERA).glare_gone
 
 
 def test_two_workers_at_once_do_not_lose_an_update(home, monkeypatch):
