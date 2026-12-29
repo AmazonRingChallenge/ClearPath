@@ -26,6 +26,7 @@ fields @timestamp, @message
 | `EventsFailed` | Several events could not be handled | The worker's log, `event processing failed`. They are tried again, so this comes before `DeadLetters` |
 | `ChecksFailed` | Pictures arrive but aren't compared, so nothing new is flagged. The app says "Not checked yet" | The worker's log, `route check failed` |
 | `AlertsNotSent` | Someone wasn't told about a possible obstruction | The worker's log. SES > Account dashboard shows if sending is paused. The next picture tries again |
+| `AiChecksFailed` (a number, no alarm) | The AI model gave no answer, so alerts went out without a second look | The worker's log, `no second opinion`. `AccessDenied` means the permission or the model access is missing |
 | `RemindersFailed`, `RemindersStopped` | No bedtime checks, summaries or next family turns | EventBridge: is the 15-minute schedule enabled, with exactly the input `{"clearpath": "reminders"}`? |
 | `RefreshFailed`, `RefreshStopped` | Ring's keys aren't being renewed. After about 30 days people would have to connect again | EventBridge: is the daily rule enabled? Is Ring down? Were the Ring credentials changed? |
 | Budget email | Costs are above 80% of the monthly budget | Billing > Bills shows which service |

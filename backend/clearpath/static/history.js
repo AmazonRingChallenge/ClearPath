@@ -35,13 +35,14 @@ function entry(found, cameras, reload) {
   return element(
     "section",
     { className: "card" },
-    found.ended ? TAGS[found.ended]() : tag(t("Still there"), "alert", "attention"),
+    found.doubted && found.ended !== "dismissed" ? tag(t("Probably nothing"), "check") : found.ended ? TAGS[found.ended]() : tag(t("Still there"), "alert", "attention"),
     element("h3", {}, t("{what} flagged at {time}", { what, time: timeOf(found.flagged_ms) })),
     element(
       "p",
       {},
       `${t("First seen {when}.", { when: when(found.first_ms) })} ${found.ended ? ENDINGS[found.ended](found) : t("Last seen {when}.", { when: when(found.seen_ms) })}`,
     ),
+    ...(found.doubted ? [element("p", { className: "hint" }, t("The AI check saw nothing there, so nobody was alerted. It can be wrong."))] : []),
     details,
     ...(found.ended === "dismissed" ? [] : [wrong(found, reload)]),
   );

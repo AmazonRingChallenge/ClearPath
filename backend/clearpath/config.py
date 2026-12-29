@@ -33,6 +33,7 @@ class Settings:
     support_email: str | None = None
     operator: str | None = None  # the business or person who runs ClearPath
     policy_date: str | None = None  # YYYY-MM-DD, set once the texts are approved
+    ai_model: str | None = None  # the model on Amazon Bedrock for the second opinion (ai_check.py); None turns it off
     app_name: str = "ClearPath"
     app_version: str = "0.1.0"
 
@@ -53,6 +54,7 @@ def load_settings() -> Settings:
         support_email=os.environ.get("CLEARPATH_SUPPORT_EMAIL") or None,
         operator=os.environ.get("CLEARPATH_OPERATOR") or None,
         policy_date=os.environ.get("CLEARPATH_POLICY_DATE") or None,
+        ai_model=os.environ.get("CLEARPATH_AI_MODEL") or None,
     )
 
 

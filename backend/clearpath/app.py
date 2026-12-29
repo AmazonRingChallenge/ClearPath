@@ -27,7 +27,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import account, device_codes, display, family_pages, forms, home, learning_pages, legal, notification_pages, setup
-from . import limits, metrics, sample, walking_routes
+from . import ai_pages, limits, metrics, sample, walking_routes
 from .alert_pages import create_alert_router
 from .config import RingCredentials
 from .crypto import is_fresh_link_time, mask_email, nonce_matches, verify_webhook_signature
@@ -67,6 +67,7 @@ class Deps:
     base_url: str | None = None  # for links in emails
     push: PushSender | None = None  # None when notifications aren't set up
     legal: Legal = field(default_factory=Legal)
+    ai: bool = False  # whether there is a model to ask for a second opinion
 
 
 # ── Pages ───────────────────────────────────────────────────────────────────
@@ -97,6 +98,8 @@ def create_app(deps: Deps) -> FastAPI:
     app.include_router(home.create_router(deps.store))
     app.include_router(sample.create_router(deps.store, limiter))
     app.include_router(learning_pages.create_router(deps.store))
+    if deps.ai:  # without it, Settings doesn't list the page either
+        app.include_router(ai_pages.create_router(deps.store))
     app.include_router(setup.create_router(deps.store))
     app.include_router(display.create_router(deps.store))
     app.include_router(walking_routes.create_router(deps.store, images, deps.ring, limiter))

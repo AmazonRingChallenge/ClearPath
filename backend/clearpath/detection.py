@@ -99,6 +99,7 @@ class Comparison:
     changed: np.ndarray | None = None  # every cell with something new
     objects: list[np.ndarray] | None = None  # one mask for each new thing big enough to matter
     bare: np.ndarray | None = None  # cells that looked new, but turned out to be bare floor
+    faint: list[np.ndarray] | None = None  # the objects that were taken out for that reason
 
 
 # ── Small image tools ──────────────────────────────────────────────────────

@@ -11,6 +11,7 @@ DynamoDB single-table layout (PK / SK):
   ACCOUNT#<ring_account_id> / ROUTE#<route key>  a walking route drawn for a camera
   ACCOUNT#<ring_account_id> / WATCH#<route key>  what is new on that route, and for how long
   ACCOUNT#<ring_account_id> / ALERTS             the address alerts go to, and how often
+  ACCOUNT#<ring_account_id> / AI                 whether the AI may check flags, and how often it did
   ACCOUNT#<ring_account_id> / MEMBER#<id>        someone the resident invited, and what they may see
   ACCOUNT#<ring_account_id> / FSESSION#<hash>    a browser that person is signed in on (TTL)
   ACCOUNT#<ring_account_id> / TASK#<finding id>  who is handling a possible obstruction (TTL)
@@ -177,6 +178,22 @@ class WatchedThing:
     look: str = ""  # what the spot looks like, to recognise it later (naming.py)
     looks: int = 0  # how many pictures it was named from
     quiet: str | None = None  # the lesson that says not to point this out
+    # The second opinion (ai_check.py), for residents who turned it on.
+    faint: bool = False  # looks like bare floor to ClearPath itself, so only flagged if the AI sees something
+    ai: str | None = None  # the AI's last answer: yes, no or unsure
+    ai_ms: int = 0  # the picture it was last asked about
+    asked: int = 0  # how many answers it gave
+    believed_ms: int = 0  # when it stopped being doubted
+
+    @property
+    def doubted(self) -> bool:
+        """Flagged, but the AI sees nothing there. It's in the history, and nobody is alerted."""
+        return bool(self.flagged_ms) and self.ai == "no"
+
+    @property
+    def news_ms(self) -> int:
+        """Since when it's something to tell people about."""
+        return max(self.flagged_ms, self.believed_ms) if self.flagged_ms else 0
 
 
 @dataclass
@@ -218,6 +235,20 @@ class Deletion:
 
 
 @dataclass
+class AiSettings:
+    """Whether the resident wants a second opinion from the AI (ai_check.py), and how often it was asked."""
+
+    account_id: str
+    on: bool = False
+    chosen_ms: int = 0  # when they last turned it on or off
+    day: int = 0  # days since 1970, in UTC
+    used: int = 0  # questions on that day
+    last_ms: int = 0  # the last question, and whether an answer came
+    last_ok: bool = False
+    version: int = 0  # for conditional writes
+
+
+@dataclass
 class AlertSettings:
     """Email alerts to the resident (see alerts.py and alert_pages.py)."""
 
@@ -255,6 +286,7 @@ class Finding:
     route_id: str = FIRST_ROUTE
     name: str | None = None  # as in WatchedThing
     look: str = ""
+    doubted: bool = False  # the AI saw nothing there, so nobody was alerted
 
     @property
     def expires_at(self) -> int:
@@ -419,6 +451,8 @@ class Store(Protocol):
     def put_watch(self, watch: RouteWatch, expected_version: int) -> bool: ...  # 0 means none exists yet
     def get_alerts(self, account_id: str) -> AlertSettings | None: ...
     def put_alerts(self, settings: AlertSettings) -> bool: ...  # False if someone else saved first
+    def get_ai(self, account_id: str) -> AiSettings | None: ...
+    def put_ai(self, settings: AiSettings) -> bool: ...  # False if someone else saved first
     # Deletes the tokens and returns the linked ones. With `before`, not those of a connection made after it.
     def unlink(self, account_id: str, before: int | None = None) -> TokenRecord | None: ...
     def put_finding(self, finding: Finding) -> None: ...  # new, or seen again; never reopens an ended one
@@ -511,6 +545,7 @@ class MemoryStore:
         self.watches: dict[tuple[str, str], RouteWatch] = _Timed()
         self.cameras: dict[tuple[str, str], Camera] = _Timed()
         self.alerts: dict[str, AlertSettings] = _Timed()
+        self.ai: dict[str, AiSettings] = _Timed()
         self.members: dict[tuple[str, str], Member] = _Timed()
         self.family_sessions: dict[tuple[str, str], tuple[str, float]] = _Timed()
         self.tasks: dict[tuple[str, str], Task] = _Timed()
@@ -687,6 +722,18 @@ class MemoryStore:
             self.alerts[settings.account_id] = replace(settings, version=settings.version + 1)
             return True
 
+    def get_ai(self, account_id: str) -> AiSettings | None:
+        with self._lock:
+            return copy.deepcopy(self.ai.get(account_id))
+
+    def put_ai(self, settings: AiSettings) -> bool:
+        with self._lock:
+            current = self.ai.get(settings.account_id)
+            if (current.version if current else 0) != settings.version:
+                return False
+            self.ai[settings.account_id] = replace(settings, version=settings.version + 1)
+            return True
+
     def put_finding(self, finding: Finding) -> None:
         with self._lock:
             current = self.findings.get((finding.account_id, finding.id))
@@ -852,6 +899,7 @@ class MemoryStore:
             link = self.linked.get(account_id)
             before = link.installed_at if link else float("inf")
             self.alerts.drop(lambda k: k == account_id, before)
+            self.ai.drop(lambda k: k == account_id, before)
             self.sign_in_codes.drop(lambda k: account_id in dict(self.sign_in_codes[k][0]), before)
             for kind in (
                 self.locks, self.sessions, self.routes, self.watches, self.cameras, self.members, self.family_sessions,
@@ -1227,6 +1275,17 @@ class DynamoStore:
         unchanged = self._Attr("version").eq(settings.version) if settings.version else self._Attr("PK").not_exists()
         return self._put_if(item, unchanged)
 
+    def get_ai(self, account_id: str) -> AiSettings | None:
+        item = self.table.get_item(Key={"PK": _pk(account_id), "SK": "AI"}, ConsistentRead=True).get("Item")
+        return AiSettings(**_known(AiSettings, json.loads(item["data"]))) if item else None
+
+    def put_ai(self, settings: AiSettings) -> bool:
+        new = replace(settings, version=settings.version + 1)
+        item = {"PK": _pk(new.account_id), "SK": "AI", "version": new.version, "data": json.dumps(asdict(new))}
+        # As in put_alerts: this can't bring back a deleted account.
+        unchanged = self._Attr("version").eq(settings.version) if settings.version else self._Attr("PK").not_exists()
+        return self._put_if(item, unchanged)
+
     def put_finding(self, finding: Finding) -> None:
         item = {
             "PK": _pk(finding.account_id),
@@ -1277,6 +1336,7 @@ class DynamoStore:
             route_id=item.get("route_id", FIRST_ROUTE),
             name=item.get("name"),
             look=item.get("look", ""),
+            doubted=item.get("doubted", False),
             **times,
         )
 

@@ -49,6 +49,7 @@ def create_local_app(sample_pictures: str | None) -> FastAPI:
             images=images,
             emails=PrintingEmailSender(),
             push=MemoryPushSender(),
+            ai=bool(load_settings().ai_model),
             base_url=f"http://localhost:{os.environ.get('PORT', '8000')}",
         )
     )

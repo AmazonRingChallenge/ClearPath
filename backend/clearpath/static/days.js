@@ -11,8 +11,8 @@ export function addDays(ms, days) {
   return date.getTime();
 }
 
-// "Dismissed" means the resident said nothing was there.
-export const real = (findings) => findings.filter((f) => f.ended !== "dismissed");
+// "Dismissed" means the resident said nothing was there, "doubted" that the AI saw nothing.
+export const real = (findings) => findings.filter((f) => f.ended !== "dismissed" && !f.doubted);
 
 /** Something flagged is on every day from when it was flagged until it was gone. */
 export const onDay = (found, day) => midnight(found.flagged_ms) <= day && day <= midnight(found.ended_ms ?? found.seen_ms);

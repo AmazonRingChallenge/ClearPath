@@ -47,7 +47,8 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 18 | Everything from the audit | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then open `<base>/readyz` and expect `{"status":"ok"}` | Done |
 | 19 | Alarms | Three alarms and a budget, see "Alarms by hand" in [OPERATIONS.md](OPERATIONS.md) | Before launch |
 | 20 | Fixes from Ring's certification pre-check, and the sample home | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then open `<base>/readyz` and expect `{"status":"ok"}` | Done |
-| 21 | No more false alarms on bare floor | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then, with the door closed and the floor clear, add that picture under Clear pictures on the Route page | Next |
+| 21 | No more false alarms on bare floor | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then, with the door closed and the floor clear, add that picture under Clear pictures on the Route page | Done |
+| 22 | AI check | See "The AI check" below | Next |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -66,6 +67,17 @@ Ring portal fields, once the API exists (`<base>` is the API's invoke URL):
 | Account Link URL | `<base>/ring/link` |
 | Token Exchange URL | `<base>/oauth/token` |
 | Webhook URL | `<base>/webhooks/ring` |
+
+## The AI check
+
+A second look by Claude Haiku 5.5 on Amazon Bedrock before an alert. Off for every home until the resident turns it on under Settings, AI check. Without step 3 the page isn't there and nothing is sent.
+
+1. Bedrock console, us-east-2 > Model catalog > Claude Haiku 5.5 > open it in the playground and send any message. The first message turns the model on for the AWS account.
+2. IAM > Roles > `clearpath-staging-lambda` > inline policy `clearpath-staging-ai`: `bedrock:InvokeModel` on `arn:aws:bedrock:us-east-2:<account>:inference-profile/us.anthropic.claude-haiku-5-5` and on `arn:aws:bedrock:<region>::foundation-model/anthropic.claude-haiku-5-5` for us-east-1, us-east-2 and us-west-2.
+3. New code zip on all three functions, then `CLEARPATH_AI_MODEL` = `us.anthropic.claude-haiku-5-5` on `clearpath-staging-worker` and `clearpath-staging-api`. The worker's timeout must be at least 60 seconds, or it won't ask.
+4. Open `<base>/ai` and turn it on. After something has stayed on the route for 10 minutes, the page says whether an answer came.
+
+It sends the part of the pictures around the spot, at most 60 times a day for each home. The privacy policy describes this, so approve that text with the rest. Certification: this is a new use of pictures, so it has to be in before the submission.
 
 ## After the audit
 
@@ -96,6 +108,7 @@ What only Jason can do. None of it blocks step 18.
 | Phone notifications, bedtime check, weekly summary, family told one at a time, sign-in codes for another device | Built and tested, not yet on staging or a real phone |
 | Several routes per camera, named cameras, turning a camera off | Built and tested, not yet on staging |
 | Object names, "This was wrong", habit tips | Built and tested, not yet on staging or on the real camera |
+| AI check: a second look by an AI model before an alert, off until the resident turns it on | Built and tested with a stand-in, not yet with the real model |
 | Several homes in one view for a helper | Built and tested, not yet on staging |
 | After the camera moves: phone notification, and the route found again in a new picture for the resident to confirm | Built and tested on simulated moves, not yet on staging or with a camera that was really moved |
 | Spanish for the pages, emails and notifications, ready for more languages | Built and tested, not yet on staging. Not yet read by a native speaker |
@@ -122,6 +135,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-29 | AI check built: a resident can let an AI model on AWS take a second look before an alert. It also looks for things the color of the floor when the light has changed. Tested with a stand-in, not yet with the real model. |
 | 2026-12-29 | Real camera: the PS5 box was found, but bare floor was flagged too. The clear picture was taken with the door open, and its glare hid the floorboards. Detection now recognizes bare floor when that glare is gone, and the page asks for a clear picture in the new light. |
 | 2026-12-28 | Went through Ring's certification checklist and fixed the gaps: a clearer page after connecting, each camera's status, a message when the connection to Ring is lost, patience when Ring is busy, everything of a camera deleted when it is taken away in Ring, and more help. Added a sample home, kept apart from real ones, for Ring's reviewers and anyone who has just connected. |
 | 2026-12-28 | Fixed the findings of the production readiness audit: only chosen cameras are saved, nothing is lost or sent twice when something fails, old "clear" answers no longer look new, limits and checks on every entrance, alarms, locked versions, draft privacy policy and terms. |

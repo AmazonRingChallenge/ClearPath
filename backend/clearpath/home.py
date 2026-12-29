@@ -82,6 +82,7 @@ def create_router(store: Store) -> APIRouter:
                     "seen_ms": f.seen_ms,
                     "ended_ms": f.ended_ms or None,
                     "ended": f.ended,
+                    "doubted": f.doubted,
                     "name": f.name,
                     "phrase": phrase(f.name),
                 }

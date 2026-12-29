@@ -15,7 +15,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from . import metrics
 from .capture import ImageCapture, ImageNotReady
@@ -96,14 +96,19 @@ def _capture() -> ImageCapture:
     if images is None:
         return ImageCapture(_store(), _ring(), None)
     # Imported here because numpy is slow to load and only the worker needs it.
+    from .ai_check import bedrock_checker, usable_model
     from .naming import object_namer
     from .obstructions import ObstructionFinder
 
+    model = load_settings().ai_model
+    if model and not usable_model(model):
+        log.error("CLEARPATH_AI_MODEL is ignored: it must start with us.")
+    checker = partial(bedrock_checker, model) if usable_model(model) else None
     return ImageCapture(
         _store(),
         _ring(),
         images,
-        finder=ObstructionFinder(_store(), images, object_namer),
+        finder=ObstructionFinder(_store(), images, object_namer, checker),
         alerts=_reminders(),
         queue=_queue(),
     )
@@ -134,6 +139,7 @@ def _api():
         base_url=settings.base_url,
         push=_push(),
         legal=Legal(settings.operator, settings.support_email, settings.policy_date),
+        ai=(settings.ai_model or "").startswith("us."),  # the same test as in ai_check.py, without loading Pillow
     )
     return Mangum(create_app(deps), lifespan="off")
 

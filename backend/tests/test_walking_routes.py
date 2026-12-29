@@ -222,6 +222,7 @@ def test_shows_what_was_found_until_the_route_changes(home):
         "obstructions": [{"id": "5000-bf61ec4a", "box": [0.4, 0.5, 0.6, 0.7], "first_ms": 2000, "seen_ms": 5000, "sightings": 3, "name": None, "phrase": None}],
         "glare_gone": False,
         "watching": 1,
+        "doubted": 0,
     }
     save(jane, points=[[0.3, 0.5], *ROUTE[1:]])
     assert status() is None

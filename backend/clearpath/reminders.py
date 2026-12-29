@@ -150,9 +150,9 @@ def bedtime_note(
         return Notification(title, body, person.page, f"bedtime-{person.id}")
 
     known = [w for _, w in watches if w]
-    flagged = [w for w in known if any(x.flagged_ms for x in w.things)]
+    flagged = [w for w in known if any(x.flagged_ms and not x.doubted for x in w.things)]
     if flagged:
-        named = [phrase(x.name) for x in flagged[0].things if x.flagged_ms and x.name in THINGS]
+        named = [phrase(x.name) for x in flagged[0].things if x.flagged_ms and not x.doubted and x.name in THINGS]
         route = f"{person.route}{at(flagged[0])}"
         if named:
             text = t(
@@ -165,7 +165,7 @@ def bedtime_note(
         return note(t("Something may still be in the way"), text)
     recent = [w for w in known if w.checked_ms / 1000 > now - FRESH_SECONDS and w.problem != "moved"]
     for watch in recent:
-        if any(x.seen_ms == watch.checked_ms for x in watch.things):
+        if any(x.seen_ms == watch.checked_ms and (x.flagged_ms or not x.faint) for x in watch.things):
             return note(
                 t("Have a look before the lights go out"),
                 t(
@@ -201,8 +201,9 @@ def week(store: Store, person: Person, zone: str, now: int) -> Week:
     findings = [
         f
         for f in store.list_findings(person.account_id)
-        # Not the ones that ended because the route was changed, or because nothing was there after all.
-        if person.sees(f.camera) and f.flagged_ms > since_ms and f.ended in (None, "cleared")
+        # Not the ones that ended because the route was changed, or because nothing was there after all,
+        # and not what the AI doubted.
+        if person.sees(f.camera) and f.flagged_ms > since_ms and f.ended in (None, "cleared") and not f.doubted
     ]
     findings.reverse()
     members = {m.member_id: m for m in store.list_members(person.account_id)}
@@ -485,7 +486,7 @@ class Reminders:
                 new = [x for x in new if turns.reached(person.member, watch, x)]
             if new:
                 things += new
-                alerted[watch.key] = max(x.flagged_ms for x in new)
+                alerted[watch.key] = max(x.news_ms for x in new)
                 where.append(watch)
         devices = self._devices(person) if things else []
         if not devices:

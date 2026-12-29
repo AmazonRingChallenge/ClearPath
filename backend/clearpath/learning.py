@@ -127,7 +127,7 @@ def habits(findings: list[Finding], lessons: list[Lesson], now_ms: int) -> list[
     """What keeps turning up on the routes, with something to try. It's about things, never about who left them."""
     put_away = {x.id: x.at_ms for x in lessons if x.kind == "habit"}
     # The things that were really there. "Restarted" and "removed" say nothing against that.
-    real = sorted((f for f in findings if f.ended != "dismissed"), key=lambda f: (f.name or "", f.flagged_ms))
+    real = sorted((f for f in findings if f.ended != "dismissed" and not f.doubted), key=lambda f: (f.name or "", f.flagged_ms))
     found: list[tuple[int, Habit]] = []
 
     def add(key: str, times_needed: int, those: list[Finding], title: str, text: str) -> None:
