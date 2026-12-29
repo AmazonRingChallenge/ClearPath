@@ -5,7 +5,7 @@
 import { $, api, button, element, icon, imageUrl, say, send, sentence, setBack, stage, svgPoints, t, tag, when } from "./app.js";
 import { wrong } from "./mistake.js";
 import { cameraRow, condition, ringCameras } from "./ring-cameras.js";
-import { routeState } from "./route-state.js";
+import { GLARE_GONE, routeState } from "./route-state.js";
 import { obstruction, thing } from "./tasks.js";
 
 const TOP_BAND = 0.12; // Ring's watermark; the server uses the same limit
@@ -530,6 +530,7 @@ function clearPictures(camera, route) {
       {},
       t("The floor can look different when a door opens, a lamp is on or it's night. Show ClearPath a clear picture in each light so it isn't fooled."),
     ),
+    ...(route.status?.glare_gone ? [element("p", { className: "note attention" }, GLARE_GONE)] : []),
     ...(route.also_clear.length
       ? [element("p", {}, t("You added these. Remove any that show something on the route.")), list]
       : []),

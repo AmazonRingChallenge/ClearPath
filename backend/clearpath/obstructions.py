@@ -8,7 +8,7 @@ MIN_SPAN_MS. Someone passing by looks different in each one.
 For each new picture, everything we're already watching is one of these:
 
   still there  the spot looks as it did when last seen
-  gone         the spot looks like an approved picture again
+  gone         the spot looks like an approved picture again, or turned out to be bare floor
   covered      neither, usually because someone is in front of it; leave it as it was
 
 Two pictures can be checked at the same moment, and any step can be cut off. So saving what is being
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .detection import GRID, Comparison, Picture, UnreadablePicture, align, box, compare, route_mask, same_thing
+from .detection import GRID, Comparison, Picture, UnreadablePicture, align, box, compare, route_mask, same_thing, without_bare_floor
 from .images import ImageStore
 from .learning import apply_lessons, corrected_name, is_wary
 from .places import end_findings
@@ -262,18 +262,22 @@ class ObstructionFinder:
             log.error("the approved picture is missing", extra={"account_id": route.account_id, "camera": route.camera})
             return Comparison("missing", (0, 0), None, [])
         first, mask = Picture(content), route_mask(route.points)
-        results = [compare(first, picture, mask)]
+        approved = [first]
         for taken_ms in route.also_clear:
             content = self.images.get_reference(route.account_id, route.camera, taken_ms)
             if content is not None:
-                results.append(compare(align(first, Picture(content), mask), picture, mask))
+                approved.append(align(first, Picture(content), mask))
+        results = [compare(one, picture, mask) for one in approved]
         usable = [r for r in results if r.problem is None]
         if not usable:
             return results[0]
-        best = min(usable, key=lambda r: int(r.changed.sum()))
+        nearest, best = min(
+            ((a, r) for a, r in zip(approved, results, strict=True) if r.problem is None), key=lambda x: int(x[1].changed.sum())
+        )
         changed = np.logical_and.reduce([r.changed for r in usable])
         objects = [o for o in best.objects if all(_covers(r.changed, o) >= CLEAR for r in usable)]
-        return Comparison(None, best.shift, changed, objects)
+        # Only now, and with the approved picture nearest in light: the others would hide more than they should.
+        return without_bare_floor(nearest, picture, Comparison(None, best.shift, changed, objects), mask)
 
     def _update(
         self, old: RouteWatch, result: Comparison, picture: Picture, taken_ms: int, lessons: list[Lesson]
@@ -292,6 +296,10 @@ class ObstructionFinder:
         things: list[WatchedThing] = []
         for thing in old.things:
             mask = _unpack(thing.mask)
+            if result.bare is not None and _covers(result.bare, mask) >= OVERLAP and _covers(result.changed, mask) < CLEAR:
+                # It still looks as it did, but what it looks like is the floor without the glare.
+                log.info("not a thing: bare floor", extra={"account_id": old.account_id, "camera": old.camera})
+                continue
             if thing.seen_ms not in earlier:
                 content = self.images.get_picture(old.account_id, old.camera, thing.seen_ms)
                 earlier[thing.seen_ms] = Picture(content) if content else None
@@ -353,5 +361,6 @@ class ObstructionFinder:
             problem=None,
             problem_count=0,
             problem_since_ms=0,
+            glare_gone=result.bare is not None,
             things=things[:MAX_THINGS],
         )

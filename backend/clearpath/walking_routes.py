@@ -179,6 +179,7 @@ def _status(route: WalkingRoute, watch: RouteWatch | None, pictures: list[int]) 
             }
             for t in flagged
         ],
+        "glare_gone": watch.glare_gone and not problem,
         "watching": sum(not t.flagged_ms and not t.quiet for t in watch.things),
     }
 

@@ -19,6 +19,8 @@ const PROBLEMS = {
   dark: { title: t("It was too dark to check"), text: t("ClearPath will try again with the next picture.") },
 };
 
+export const GLARE_GONE = t("Light was shining on the floor in your clear picture, and now it isn't. Until you add a clear picture in this light, ClearPath may miss things the color of the floor.");
+
 /** What to show when ClearPath hasn't answered since `since`. An old "clear" must not look like a new one. */
 export function outOfTouch(state, since) {
   const text = t("ClearPath can't be reached, so this may be out of date. It was last updated {when}.", { when: when(since) });
@@ -84,5 +86,6 @@ export function routeState(camera) {
   const watching = status.watching
     ? ` ${t("Something new was in view. If it's still there in later pictures, ClearPath will let you know here.")}`
     : "";
-  return { kind: "clear", title: status.watching ? t("Nothing flagged right now") : t("Your route looks clear"), text: checked + watching };
+  const glare = status.glare_gone ? ` ${GLARE_GONE}` : "";
+  return { kind: "clear", title: status.watching ? t("Nothing flagged right now") : t("Your route looks clear"), text: checked + watching + glare };
 }
