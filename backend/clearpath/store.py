@@ -328,6 +328,7 @@ class NotifySettings:
     person: str  # a member id or RESIDENT_ID
     zone: str = "America/New_York"  # from their browser, such as America/Chicago
     alerts: bool = False  # possible obstructions, on their devices
+    nights: bool = False  # those also between 9 PM and 8 AM
     bedtime: bool = False
     bedtime_at: int = 21 * 60  # minutes after midnight
     weekly: bool = False

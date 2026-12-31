@@ -5,9 +5,11 @@ every 15 minutes (for_home), for what depends on the clock and for what failed b
 one person go one at a time, and are written down once they were sent (alerts.py says why).
 
 Ring's design guide asks for at most one routine email or text a day, with a choice of what to
-get and how often. So for each person, and only if they turned it on:
+get and how often. Something on the route is not routine, and an earlier false alarm must not hold
+back a real one, so phones hear right away. For each person, and only if they turned it on:
 
-  possible obstruction   one notification a day, and not at night (it waits until morning)
+  possible obstruction   a notification for each new thing. At night only if they chose that too;
+                         otherwise it waits until morning. By email at most once a day (alerts.py)
   camera moved           once each time it moves, at most one a day, and not at night. Only to the
                          resident, who can update the route
   bedtime check          one a day, at the time they chose
@@ -42,6 +44,8 @@ from .turns import Turns, clock, is_night, local, wants_email
 log = logging.getLogger(__name__)
 
 BEDTIME_WINDOW = 90  # minutes; after that it's too late to be useful
+# Things flagged closer together than this share a notification.
+ALERT_GAP_SECONDS = 10 * 60
 FRESH_SECONDS = 6 * 60 * 60  # how old a picture the bedtime check may still go by
 # Someone sitting in front of the camera hides the view too, so wait until it has lasted.
 MOVED_PICTURES, MOVED_FOR_MS = 3, 30 * 60 * 1000
@@ -110,7 +114,8 @@ def alert_note(person: Person, things: list, places: list[str], turn_passed: boo
         title = t("Possible obstruction at {home}'s home", home=person.member.home_name)
     else:
         title = t("Possible obstruction on your walking route")
-    return Notification(title, found, person.page, f"alert-{person.id}")
+    # Its own tag, so it doesn't replace an earlier one about something else that may still be there.
+    return Notification(title, found, person.page, f"alert-{person.id}-{max(t.flagged_ms for t in things)}")
 
 
 def camera_moved(watch: RouteWatch) -> bool:
@@ -471,9 +476,7 @@ class Reminders:
 
     def _alert(self, person: Person, watches: list[RouteWatch], turns: Turns, now: int) -> None:
         settings = self.store.get_notify(person.account_id, person.id)
-        if not settings or not settings.alerts or is_night(now, settings.zone):
-            return
-        if now - settings.alert_sent_at < DAY_SECONDS:
+        if not settings or not settings.alerts:
             return
         things, alerted, where = [], dict(settings.alerted), []
         places = Places(self.store, person.account_id)
@@ -487,8 +490,18 @@ class Reminders:
                 things += new
                 alerted[watch.key] = max(x.flagged_ms for x in new)
                 where.append(watch)
-        devices = self._devices(person) if things else []
+        if not things:
+            return
+        ids = {"account_id": person.account_id, "person": person.id, "things": len(things)}
+        if is_night(now, settings.zone) and not settings.nights:
+            log.info("notification on hold: it's night there", extra=ids)
+            return
+        if now - settings.alert_sent_at < ALERT_GAP_SECONDS:
+            log.info("notification on hold: another one just went out", extra=ids)
+            return
+        devices = self._devices(person)
         if not devices:
+            log.info("no notification: no device is signed up", extra=ids)
             return
         passed = bool(person.member) and turns.passed_on(person.member, watches)
         with speaking(settings.language):

@@ -17,7 +17,7 @@ from .i18n import t
 from .store import RESIDENT_ID, Member, RouteWatch, Store, WatchedThing
 
 DEFAULT_ZONE = "America/New_York"
-MORNING, NIGHT = 8, 21  # hours; no alerts reach phones outside them
+MORNING, NIGHT = 8, 21  # hours; outside them, alerts reach phones only if the person chose that
 TURN_HOURS = (2, 4, 8)
 
 

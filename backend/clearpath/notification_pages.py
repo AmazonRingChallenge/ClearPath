@@ -68,6 +68,7 @@ class ChoicesInput(BaseModel):
     bedtime: bool
     bedtime_at: int
     weekly: bool
+    nights: bool | None = None  # left out by a page from before this existed
     moved: bool | None = None  # left out for family, who don't get it
     zone: str = Field(default="", max_length=64)
 
@@ -132,6 +133,7 @@ def create_router(store: Store, push: PushSender | None, emails: EmailSender | N
             "key": push.public_key if push else None,
             "devices": [d.id for d in store.list_devices(person.account_id, person.id)],
             "alerts": settings.alerts,
+            "nights": settings.nights,
             "bedtime": settings.bedtime,
             "bedtime_at": settings.bedtime_at,
             "bedtimes": list(BEDTIMES),
