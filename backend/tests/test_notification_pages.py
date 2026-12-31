@@ -98,6 +98,13 @@ def test_the_camera_moved_message_is_on_until_turned_off(home):
     assert jane.put("/api/notifications", json=CHOICES).json()["moved"] is False  # a page from before this existed
 
 
+def test_nights_are_off_until_chosen(home):
+    jane = home.resident()
+    assert jane.get("/api/notifications").json()["nights"] is False
+    assert jane.put("/api/notifications", json={**CHOICES, "nights": True}).json()["nights"] is True
+    assert jane.put("/api/notifications", json=CHOICES).json()["nights"] is True  # a page from before this existed
+
+
 def test_strange_input_is_refused(home):
     jane = home.resident()
     bad = [{"endpoint": "https://169.254.169.254/"}, {"p256dh": "AAAA"}, {"auth": "x"}]

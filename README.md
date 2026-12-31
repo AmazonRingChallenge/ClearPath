@@ -234,11 +234,11 @@ In the SES sandbox, only addresses verified in the SES console can receive email
 
 | What | When | How |
 |---|---|---|
-| Possible obstruction | At most once a day, never between 9 PM and 8 AM where they live | Notification (email alerts are separate) |
+| Possible obstruction | Once for each new thing, right away. Between 9 PM and 8 AM only if they chose that too | Notification (email alerts are separate, at most one a day) |
 | Bedtime check | Once a day, at a time they choose from 7 to 10:30 PM | Notification |
 | Weekly summary | Sunday evening | Email if they confirmed an address, otherwise a notification |
 
-- **Limits.** Ring's design guide says at most one routine email or text a day, with control over each type. The weekly summary and an alert never go to the same inbox on the same day; the later one waits.
+- **Limits.** Ring's design guide says at most one routine email or text a day, with control over each type, and leaves more for critical alerts. So emails keep the daily limit, and phones hear about each new thing. Things flagged within 10 minutes share one notification. The worker log says when a notification is held back, and why. The weekly summary and an alert never go to the same inbox on the same day; the later one waits.
 - **Family turns.** The resident can have family told one at a time, 2, 4 or 8 hours apart, in an order they choose (`turns.py`). It stops when someone says they'll take care of it. Nights don't count. People who haven't turned on alerts are skipped.
 - **Wording.** No message says a route is safe or clear. The bedtime check says what the newest usable picture showed, and says so when there is no picture from the last 6 hours. Family isn't told when that picture was taken, because it shows when someone was up.
 - **Sending** (`push.py`) uses Web Push, so there is no app store, account or cost per message. Apple, Google, Mozilla and Microsoft deliver the messages but can't read them. Our signing key is made on first use and kept in the table (`APP / PUSH_KEY`). If it's ever lost, everyone has to turn notifications on again.

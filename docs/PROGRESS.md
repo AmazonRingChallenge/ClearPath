@@ -1,6 +1,6 @@
 # ClearPath progress log
 
-_Last updated: December 28, 2026_
+_Last updated: December 31, 2026_
 
 ## Where things stand
 
@@ -48,6 +48,7 @@ Deployed by hand in the AWS console, all in **us-east-2 (Ohio)**. CloudShell is 
 | 19 | Alarms | Three alarms and a budget, see "Alarms by hand" in [OPERATIONS.md](OPERATIONS.md) | Before launch |
 | 20 | Fixes from Ring's certification pre-check, and the sample home | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then open `<base>/readyz` and expect `{"status":"ok"}` | Done |
 | 21 | No more false alarms on bare floor | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then, with the door closed and the floor clear, add that picture under Clear pictures on the Route page | Next |
+| 22 | Phone alerts right away | New code zip on **all three** functions, right after each other: `clearpath-staging-worker`, `clearpath-staging-refresh`, `clearpath-staging-api`. No new settings or permissions. Then, on the phone, open Settings, Phone and reminders, and turn on "Obstructions at night too" if wanted | Next |
 
 Every function uses the same code zip (built with `scripts/build_lambda.sh`, then zipped from `backend/dist`), the role `clearpath-staging-lambda`, and these environment variables:
 
@@ -122,6 +123,7 @@ Newest first.
 
 | Date | What happened |
 |---|---|
+| 2026-12-31 | A box flagged at 9:33 PM on December 28 was emailed at 11:15 PM, because the last email had gone out at 11:05 PM the evening before, and phones heard nothing after 9 PM. Phones now hear about each new thing right away, with a switch for nights. Emails stay at one a day. |
 | 2026-12-29 | Real camera: the PS5 box was found, but bare floor was flagged too. The clear picture was taken with the door open, and its glare hid the floorboards. Detection now recognizes bare floor when that glare is gone, and the page asks for a clear picture in the new light. |
 | 2026-12-28 | Went through Ring's certification checklist and fixed the gaps: a clearer page after connecting, each camera's status, a message when the connection to Ring is lost, patience when Ring is busy, everything of a camera deleted when it is taken away in Ring, and more help. Added a sample home, kept apart from real ones, for Ring's reviewers and anyone who has just connected. |
 | 2026-12-28 | Fixed the findings of the production readiness audit: only chosen cameras are saved, nothing is lost or sent twice when something fails, old "clear" answers no longer look new, limits and checks on every entrance, alarms, locked versions, draft privacy policy and terms. |

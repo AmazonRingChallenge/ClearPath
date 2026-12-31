@@ -120,22 +120,42 @@ def test_only_people_who_turned_it_on(world):
     assert world.told() == []
 
 
-def test_at_most_one_alert_a_day(world):
+def test_an_earlier_alert_holds_back_the_next_only_for_minutes(world):
     world.phone(alerts=True)
-    first = world.thing()
-    world.reminders.after_check(world.watch(first))
+    world.reminders.after_check(world.watch(world.thing()))
+    [(_, first)] = world.push.sent
     assert world.told() == ["resident"]
-    world.at(2027, 1, 6, 15)
-    second = world.thing("other")
-    world.watch(second)
-    world.reminders.run()
+    world.at(2027, 1, 6, 10, 5)
+    world.reminders.after_check(world.watch(world.thing("other")))
     assert world.told() == []
-    world.at(2027, 1, 7, 9)
+    world.at(2027, 1, 6, 10, 15)
     world.reminders.run()
-    assert world.told() == []
-    world.at(2027, 1, 7, 10, 15)
+    [(_, second)] = world.push.sent
+    assert second.tag != first.tag  # so the first stays on the screen
     world.reminders.run()
     assert world.told() == ["resident"]
+
+
+def test_the_phone_hears_while_the_email_waits_for_its_day(world):
+    # What happened on December 28: flagged at 9:33 PM, with an email the evening before at 11:05 PM.
+    world.at(2026, 12, 27, 23, 5)
+    sent_at = world.now
+    world.store.put_alerts(AlertSettings("jane", "tok", email="j@example.com", enabled=True, last_sent_at=sent_at))
+    world.phone(alerts=True, nights=True, alert_sent_at=sent_at)
+    world.at(2026, 12, 28, 21, 33)
+    world.reminders.after_check(world.watch(world.thing()))
+    assert world.told() == ["resident"] and world.emails.sent == []
+    world.at(2026, 12, 28, 23, 15)
+    world.reminders.run()
+    assert world.told() == [] and len(world.emails.sent) == 1
+
+
+def test_the_log_says_why_a_notification_waits(world, caplog):
+    caplog.set_level("INFO")
+    world.phone(alerts=True)
+    world.at(2027, 1, 6, 23)
+    world.reminders.after_check(world.watch(world.thing()))
+    assert world.told() == [] and "notification on hold: it's night there" in caplog.messages
 
 
 def test_nights_are_quiet_and_the_alert_waits_until_morning(world):
